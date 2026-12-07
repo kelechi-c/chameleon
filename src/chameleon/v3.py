@@ -1,8 +1,9 @@
 """Chameleon v3: Qwen-Image 2.1 native style-reference LoRA + Latent AdaIN.
 
-Undistilled Qwen/Qwen-Image-2.1 (7B single-stream DiT, width 4096) with a rank-32 Style LoRA trained with
-flow-matching MSE + spatially-agnostic Latent AdaIN on Qwen-Image 2.1's native image-conditioning stream
-(Qwen3-VL image slots + packed VAE reference latents). Default inference: cfg=1.0, 20-step Euler, ref_px=384.
+Trained on undistilled Qwen/Qwen-Image-2.1 (flow-matching MSE + Latent AdaIN) and transferred zero-shot to
+8-step Qwen/Qwen-Image-2.1-Turbo (~0.40-0.56s/img at 512px on H200). Supports optional early-step gentle CFG
+(`early_cfg=2.0` for steps 0..2, `cfg=1.0` thereafter) and delayed reference start (`ref_start_step`) to
+suppress reference layout copying without washing out brushwork.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ if tp.TYPE_CHECKING:
     from torch import Tensor
 
 BASE: str = "Qwen/Qwen-Image-2.1"
+TURBO: str = "Qwen/Qwen-Image-2.1-Turbo"
 LORA_REPO: str = "tensorkelechi/qwen-image-2.1-styleref-lora"
 LORA_FILE: str = "qwen_image21_style_lora_v1.safetensors"
 TRIGGER: str = "Use image 1 as the exact style reference. "
@@ -28,15 +30,19 @@ REF_PX: int = 384
 
 @dc.dataclass(frozen=True)
 class V3Config:
-    """Default Chameleon v3 configuration for Qwen/Qwen-Image-2.1."""
+    """Default Chameleon v3 configuration (Turbo 8-step inference with early-step anti-copying CFG)."""
 
     rank: int = 32
     alpha: int = 32
     adain_weight: float = 0.08
     adain_t_max: float = 0.6
     ref_px: int = REF_PX
-    steps: int = 20
+    turbo: bool = True
+    steps: int = 8
     cfg: float = 1.0
+    early_cfg: float = 2.0
+    early_cfg_steps: int = 3
+    ref_start_step: int = 0
 
 
 # ---- scheduler math (matches Qwen-Image 2.1 base scheduler) ------------------------------------------------------
@@ -192,9 +198,9 @@ def load_lora(dit: tp.Any, path: str | pl.Path) -> None:
         raise RuntimeError("no LoraLinear layers found; call attach_lora(dit) first")
 
 
-def load_v3(base: str = BASE, lora_path: str | pl.Path | None = None,
+def load_v3(base: str = TURBO, lora_path: str | pl.Path | None = None,
             rank: int = 32, alpha: int = 32) -> tuple[tp.Any, tp.Any, tp.Any, str]:
-    """Load Qwen/Qwen-Image-2.1 core + Qwen3-VL encoder (with fast_patch_embed) and optional Style LoRA."""
+    """Load Qwen-Image 2.1 (default: 8-step Turbo) core + Qwen3-VL encoder (with fast_patch_embed) and Style LoRA."""
     from chameleon.qport import model as qm
 
     core = qm.load_core(base)
@@ -208,28 +214,94 @@ def load_v3(base: str = BASE, lora_path: str | pl.Path | None = None,
     return core, enc, proc, rev
 
 
-# ---- native reference rendering ----------------------------------------------------------------------------------
+# ---- native reference rendering (supports Turbo 8-step, early-step CFG, and delayed reference start) -------------
 
 
 def render_ref(core: tp.Any, enc: tp.Any, proc: tp.Any, ref_im: tp.Any, prompt: str, seed: int,
-               res: int = 512, cfg: float = 1.0, steps: int = 20, ref_px: int = REF_PX) -> tuple[tp.Any, float, float]:
-    """Chameleon v3 native reference render: Qwen-Image 2.1 + Style LoRA, 20-step Euler (default cfg=1.0).
-    Returns (image, latency_s, text_s)."""
+               res: int = 512, cfg: float = 1.0, steps: int = 8, ref_px: int = REF_PX,
+               turbo: bool = True, early_cfg: float = 2.0, early_cfg_steps: int = 3,
+               ref_start_step: int = 0) -> tuple[tp.Any, float, float]:
+    """Chameleon v3 native style-reference render.
+
+    Defaults to 8-step Qwen-Image-2.1-Turbo with early-step anti-copying CFG (`early_cfg=2.0` on steps 0..2,
+    then single-pass `cfg=1.0`). Set `early_cfg=1.0` for pure single-pass `cfg=1.0`, or `ref_start_step=1` to
+    sketch layout from the prompt alone on step 0 before introducing the reference. Returns (image, lat_s, txt_s).
+    """
     import torch
     from chameleon.qport import model as qm
+    from chameleon.qport.dit import Hooks, layout
 
     ref = fit(ref_im, ref_px)
+    side = res // 16
+    shape = (side, side)
+    grid = tuple(qm.TURBO if turbo else base_sigmas(steps, side * side))
+    use_early = early_cfg != 1.0 and early_cfg_steps > 0 and ref_start_step == 0
+
     torch.cuda.synchronize()
     t0 = time.perf_counter()
-    texts = [qm.encode(enc, proc, TRIGGER + prompt, [ref])]
-    if cfg != 1.0:
-        texts = [qm.encode(enc, proc, TRIGGER.strip(), [ref])] + texts
+    cond_ref = qm.encode(enc, proc, TRIGGER + prompt, [ref])
+    uncond_ref = qm.encode(enc, proc, TRIGGER.strip(), [ref]) if (cfg != 1.0 or use_early) else None
+    bare_t2i = qm.encode(enc, proc, prompt, []) if ref_start_step > 0 else None
     torch.cuda.synchronize()
     t1 = time.perf_counter()
-    side = res // 16
-    z = qm.to_latents(core, [ref])
-    weights = [1.0] if cfg == 1.0 else [1.0 - cfg, cfg]
-    im = qm.edit_mix(core, texts, weights, z, (ref_px // 16,) * 2, seed, out_shape=(side, side),
-                     sigmas=base_sigmas(steps, side * side))
+
+    z_ref = qm.to_latents(core, [ref])
+    ref_shape = (ref_px // 16, ref_px // 16)
+
+    with torch.inference_mode():
+        if ref_start_step == 0 and not use_early:
+            texts = [cond_ref] if cfg == 1.0 else [uncond_ref, cond_ref]
+            weights = [1.0] if cfg == 1.0 else [1.0 - cfg, cfg]
+            im = qm.edit_mix(core, texts, weights, z_ref, ref_shape, seed, out_shape=shape, sigmas=grid)
+        else:
+            sig = torch.tensor([*grid, 0.0], device=qm.DEV)
+            levels = (sig * 1000).to(torch.bfloat16) / 1000
+            lat = qm.noise(shape, seed)
+            empty = torch.zeros((1, 0, 64), device=qm.DEV, dtype=torch.bfloat16)
+            hooks = Hooks()
+
+            if ref_start_step > 0:
+                t2i_states, t2i_slots = bare_t2i
+                lay_t2i = layout(t2i_slots, [shape], core.dit.cfg, hooks)
+                v, cache_t2i = core.dit.prefill(torch.cat([empty, lat], dim=1), t2i_states, levels[:1], lay_t2i, hooks)
+                lat = qm.euler(lat, v, sig[0], sig[1])
+                for i in range(1, ref_start_step):
+                    v = core.dit.decode(lat, levels[i:i + 1], lay_t2i, cache_t2i, i, hooks)
+                    lat = qm.euler(lat, v, sig[i], sig[i + 1])
+                del cache_t2i
+                ref_states, ref_slots = cond_ref
+                lay_ref = layout(ref_slots, [ref_shape, shape], core.dit.cfg, hooks)
+                v, cache_ref = core.dit.prefill(
+                    torch.cat([z_ref, lat], dim=1), ref_states, levels[ref_start_step:ref_start_step + 1], lay_ref, hooks
+                )
+                lat = qm.euler(lat, v, sig[ref_start_step], sig[ref_start_step + 1])
+                for i in range(ref_start_step + 1, len(grid)):
+                    v = core.dit.decode(lat, levels[i:i + 1], lay_ref, cache_ref, i, hooks)
+                    lat = qm.euler(lat, v, sig[i], sig[i + 1])
+                del cache_ref
+            else:
+                # Early-step CFG (steps 0..early_cfg_steps-1), then single-pass cond (cfg=1.0)
+                c_states, c_slots = cond_ref
+                u_states, u_slots = uncond_ref
+                lay_c = layout(c_slots, [ref_shape, shape], core.dit.cfg, hooks)
+                lay_u = layout(u_slots, [ref_shape, shape], core.dit.cfg, hooks)
+                vc, cache_c = core.dit.prefill(torch.cat([z_ref, lat], dim=1), c_states, levels[:1], lay_c, hooks)
+                vu, cache_u = core.dit.prefill(torch.cat([z_ref, lat], dim=1), u_states, levels[:1], lay_u, hooks)
+                v = (vu.float() + early_cfg * (vc.float() - vu.float())).to(vc.dtype)
+                lat = qm.euler(lat, v, sig[0], sig[1])
+                for i in range(1, len(grid)):
+                    vc = core.dit.decode(lat, levels[i:i + 1], lay_c, cache_c, i, hooks)
+                    if i < early_cfg_steps:
+                        vu = core.dit.decode(lat, levels[i:i + 1], lay_u, cache_u, i, hooks)
+                        v = (vu.float() + early_cfg * (vc.float() - vu.float())).to(vc.dtype)
+                    else:
+                        if cache_u is not None:
+                            del cache_u
+                            cache_u = None
+                        v = vc
+                    lat = qm.euler(lat, v, sig[i], sig[i + 1])
+                del cache_c
+            im = qm.to_image(core, lat, shape)
+
     torch.cuda.synchronize()
     return im, time.perf_counter() - t1, t1 - t0
