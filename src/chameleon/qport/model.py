@@ -35,12 +35,12 @@ class Core:
     std: Tensor
 
 
-def snapshot(parts: tuple[str, ...]) -> pl.Path:
-    """Local snapshot folder with only the named subfolders."""
+def snapshot(parts: tuple[str, ...], repo: str = MODEL) -> pl.Path:
+    """Local snapshot folder of `repo` (default: the turbo) with only the named subfolders."""
     from huggingface_hub import snapshot_download
 
     pats = ["model_index.json"] + [f"{p}/*" for p in parts]
-    return pl.Path(snapshot_download(MODEL, allow_patterns=pats))
+    return pl.Path(snapshot_download(repo, allow_patterns=pats))
 
 
 def adopt(state: dict[str, Tensor]) -> Dit:
@@ -51,12 +51,12 @@ def adopt(state: dict[str, Tensor]) -> Dit:
     return dit.eval()
 
 
-def load_core() -> Core:
-    """Dit (bf16 safetensors straight to the gpu) and vae."""
+def load_core(repo: str = MODEL) -> Core:
+    """Dit (bf16 safetensors straight to the gpu) and vae of `repo`."""
     from diffusers import AutoencoderKLQwenImage21
     from safetensors.torch import load_file
 
-    snap = snapshot(("transformer", "vae"))
+    snap = snapshot(("transformer", "vae"), repo)
     state = {k: v.to(DEV, torch.bfloat16) for f in sorted((snap / "transformer").glob("*.safetensors"))
              for k, v in load_file(f).items()}
     dit = adopt(state)
@@ -68,11 +68,11 @@ def load_core() -> Core:
     return Core(dit, vae, mean, std)
 
 
-def load_encoder() -> tuple[tp.Any, tp.Any]:
-    """Qwen3-vl encoder (bf16, lm head dropped) on the gpu and its processor."""
+def load_encoder(repo: str = MODEL) -> tuple[tp.Any, tp.Any]:
+    """Qwen3-vl encoder (bf16, lm head dropped) on the gpu and its processor, from `repo`."""
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
-    snap = snapshot(("text_encoder", "processor", "tokenizer"))
+    snap = snapshot(("text_encoder", "processor", "tokenizer"), repo)
     enc = Qwen3VLForConditionalGeneration.from_pretrained(snap / "text_encoder", dtype=torch.bfloat16)
     enc.lm_head = torch.nn.Identity()
     return enc.to(DEV).eval(), AutoProcessor.from_pretrained(snap / "processor")
@@ -191,14 +191,17 @@ def edit(core: Core, text: Text, refs: Tensor, ref_shape: tuple[int, int] | list
 @torch.no_grad()
 def edit_mix(core: Core, texts: list[Text], weights: list[float], refs: Tensor,
              ref_shape: tuple[int, int] | list[tuple[int, int]], seed: int,
-             out_shape: tuple[int, int] | None = None, offload: bool = False, hooks: Hooks = Hooks()) -> Image.Image:
+             out_shape: tuple[int, int] | None = None, offload: bool = False, hooks: Hooks = Hooks(),
+             sigmas: tp.Sequence[float] | None = None) -> Image.Image:
     """Edit under several conditionings at once: each step's velocity is sum_i w_i v_i (one prefill and kv cache per
     conditioning, the same noise). strength of a style = [neutral, style] with [1 - a, a] (a > 1 extrapolates);
     a style mix = [style_1, style_2] with weights summing to 1. costs len(texts) forward passes per step. offload:
-    only one kv cache (~2 gb at 1024) on the gpu at a time, the others wait on the cpu (fits a 24 gb L4)."""
+    only one kv cache (~2 gb at 1024) on the gpu at a time, the others wait on the cpu (fits a 24 gb L4). sigmas: the
+    descending step grid without the terminal 0 (default: the turbo's 8)."""
     shapes = list(ref_shape) if isinstance(ref_shape, list) else [ref_shape]
     shape = out_shape or shapes[0]
-    sig = torch.tensor([*TURBO, 0.0], device=DEV)
+    grid = tuple(TURBO if sigmas is None else sigmas)
+    sig = torch.tensor([*grid, 0.0], device=DEV)
     levels = (sig * 1000).to(torch.bfloat16) / 1000
     lat = noise(shape, seed)
     lays = [layout(slots, shapes + [shape], core.dit.cfg, hooks) for _, slots in texts]
@@ -211,7 +214,7 @@ def edit_mix(core: Core, texts: list[Text], weights: list[float], refs: Tensor,
         del cache
     mix = lambda vv: sum(w * x.float() for w, x in zip(weights, vv)).to(vv[0].dtype)  # noqa: E731
     lat = euler(lat, mix(vs), sig[0], sig[1])
-    for i in range(1, len(TURBO)):
+    for i in range(1, len(grid)):
         vs = []
         for j, lay in enumerate(lays):
             cache = park(caches[j], DEV)
