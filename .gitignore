@@ -1,22 +1,39 @@
-# public: the readme, the v1/v2 pipelines (src), the training script, the notebook, the space, and assets; all else private
+# allowlist: only the v5 dataset / train / inference / eval code is tracked. everything else (runs, data, weights,
+# renders, notes, private evals, work in progress) stays local.
 /*
-!/README.md
 !/.gitignore
+!/README.md
+!/requirements.txt
 !/src/
-!/scripts/
-!/notebooks/
-!/space/
-!/assets/
-/scripts/*
-!/scripts/train_head.py
-/src/chameleon/kfix.py
-/src/chameleon/qtok.py
-/src/chameleon/judges.py
-/src/chameleon/lora.py
-/src/chameleon/legacy.py
+!/tests/
+/src/*
+!/src/chameleon/
+/src/chameleon/*
+!/src/chameleon/qport/
+!/src/chameleon/v5/
+/tests/*
+!/tests/test_v5_*.py
+!/tests/v5_fakes.py
+
+# never commit these, even inside the tracked folders
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
+runs/
+wandb/
+.cache/
+*.safetensors
 *.pt
+*.pth
+*.ckpt
+*.bin
 *.npy
 *.npz
-.ipynb_checkpoints/
+*.tar
+*.parquet
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp4
+.env
