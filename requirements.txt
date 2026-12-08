@@ -1,0 +1,15 @@
+# the versions the v5 release ran with: python 3.11+, torch 2.9.1 / cuda 12.8
+torch==2.9.1
+torchvision==0.24.1
+transformers==5.19.0
+diffusers @ https://github.com/huggingface/diffusers/archive/85c9fa4caee33d1c5b473395784471d2d7957c1b.zip  # AutoencoderKLQwenImage21
+huggingface_hub[hf_xet]>=1.5,<2
+accelerate
+safetensors
+sentencepiece
+pillow
+numpy
+# dataset, training gates and eval only
+pyarrow
+open_clip_torch
+opencv-python-headless>=4.10,<5
