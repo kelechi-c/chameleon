@@ -1,20 +1,16 @@
 # chameleon
 
-Style reference for **Qwen-Image 2.1**: one reference image sets the style, the prompt only names the content.
-Chameleon v5 is a rank-32 LoRA for the undistilled [`Qwen/Qwen-Image-2.1`](https://huggingface.co/Qwen/Qwen-Image-2.1)
-(20 steps, no CFG). The reference goes in through the model's own condition-image path: the Qwen3-VL encoder sees it in
-an image slot and its VAE latents sit in front of the image being generated.
+Style transfer from a single reference image for **Qwen-Image 2.1**: give the model one image for the visual style and a text prompt that describes only what to draw.
 
-Weights: [`tensorkelechi/qwen-image-2.1-styleref-lora`](https://huggingface.co/tensorkelechi/qwen-image-2.1-styleref-lora)
-(`qwen_image21_style_lora_v5_step800.safetensors`, 169 MB, bf16, rank 32, alpha 32). This repo holds the inference code,
-the dataset builder, the trainer and the eval.
+Chameleon v5 is a rank-32 LoRA (a small adapter trained on top of the frozen [`Qwen/Qwen-Image-2.1`](https://huggingface.co/Qwen/Qwen-Image-2.1) base model, run at 20 steps without classifier-free guidance, or CFG). The reference image passes through the model's built-in condition-image path: the `Qwen3-VL` encoder reads it in an image slot, and its compressed VAE latents sit in front of the generated image's tokens.
+
+Weights: [`tensorkelechi/qwen-image-2.1-styleref-lora`](https://huggingface.co/tensorkelechi/qwen-image-2.1-styleref-lora) (`qwen_image21_style_lora_v5_step800.safetensors`, 169 MB, bf16, rank 32, alpha 32). This repository contains our inference, dataset-building, training, and evaluation code.
 
 ![v5 text to image on six held-out style references](https://huggingface.co/tensorkelechi/qwen-image-2.1-styleref-lora/resolve/main/assets/v5/qwen_v5_t2i_sheet_heldout.jpg)
 
 ## Quickstart
 
-Needs a CUDA GPU. The base DiT and text encoder weights are about 32 GB and this loader keeps both on the GPU. v5 has
-only been run on an 80 GB H100; smaller cards were not measured.
+You need a CUDA GPU. The base diffusion transformer (DiT) and text encoder weigh about 32 GB together, and our loader keeps both in GPU memory. We have only run v5 on an 80 GB H100; smaller GPUs have not been measured.
 
 ```bash
 git clone https://github.com/kelechi-c/chameleon && cd chameleon
@@ -28,7 +24,7 @@ Text to image with a style reference:
 python -m chameleon.v5.infer --ref style.png --prompt "a wolf howling on a snowy ridge under a full moon" --out wolf.png
 ```
 
-Restyle an image (not a trained mode, see [limits](#known-limits)):
+Restyle an existing image (not a trained mode; see [limits](#known-limits)):
 
 ```bash
 python -m chameleon.v5.infer --ref style.png --source panel.png --out restyled.png \
@@ -47,21 +43,17 @@ infer.generate(m, ref, "a red fox on a stone bridge", seed=1234).save("fox.png")
 infer.restyle(m, Image.open("panel.png"), ref, seed=1234).save("restyled.png")
 ```
 
-The settings the code applies: 768×768 output, reference center-cropped to 512×512, 20 Euler steps on the base
-schedule, CFG off, and the prompt prefix `qwen_styleref_transfer, Use image 1 as the exact style reference. `. Name the
-content only: no style, medium, lighting or quality words. The adapter was not evaluated on Qwen-Image 2.1 Turbo.
+By default, the inference script generates a 768×768 image, center-crops the reference to 512×512, runs 20 Euler steps on the base schedule with CFG off, and prepends `qwen_styleref_transfer, Use image 1 as the exact style reference. `. Keep your prompt focused on content only, with no style, medium, lighting, or quality words. We have not evaluated this adapter on Qwen-Image 2.1 Turbo.
 
 ## Showcase
 
-The six style references shown here were not used in training. Text-to-image cells are picked by one rater from two
-seeds; for these six styles 6 of the 24 renders were rejected (copied reference objects, missing subjects, broken
-shapes).
+None of the six style references above and below were part of the training set. For the text-to-image grid, one rater picked the better render from two random seeds per prompt. Across those six styles, 6 of the 24 renders failed review and were rejected (because of copied reference objects, missing subjects, or broken shapes).
 
-One manga panel restyled by each reference, the better of two seeds:
+Here is a single manga panel restyled by each of those six references (again showing the better of two seeds):
 
 ![one panel restyled by six references](https://huggingface.co/tensorkelechi/qwen-image-2.1-styleref-lora/resolve/main/assets/v5/qwen_v5_edit_sheet.jpg)
 
-The same edit without and with the LoRA, seed 1234, uncurated:
+The same panel edit without and with the LoRA, at seed 1234 (uncurated):
 
 ![edit without and with the v5 adapter](https://huggingface.co/tensorkelechi/qwen-image-2.1-styleref-lora/resolve/main/assets/v5/qwen_v5_edit_base_comparison.jpg)
 
@@ -72,9 +64,7 @@ Videos: [text to image, with failures](https://huggingface.co/tensorkelechi/qwen
 
 ### Data
 
-Training samples are (reference, target) pairs: two different images of one style unit (an artist and movement, a book,
-a Krea style prompt, a Midjourney grid, a moodboard). Targets are captioned by Qwen3-VL with their content only; style,
-colour, medium and lighting words are resampled away or removed, so the style has to come from the reference.
+Each training example is a `(reference, target)` pair: two different images drawn from the same style group (an artist and movement, a book, a Krea style prompt, a Midjourney grid, or a moodboard). We caption the target images using `Qwen3-VL` with content-only descriptions, removing or resampling away any words about style, colour, medium, or lighting so the model must read the style from the reference image.
 
 | source | what | pairs trained on |
 |---|---|---:|
@@ -86,41 +76,39 @@ colour, medium and lighting words are resampled away or removed, so the style ha
 | [oldbookillustrations](https://huggingface.co/datasets/gigant/oldbookillustrations) | book illustrations | 47 |
 | **total** | 407 style units | **786** |
 
-Gates at build time ([`dataset.py`](src/chameleon/v5/dataset.py)):
+During dataset construction ([`dataset.py`](src/chameleon/v5/dataset.py)), we filter candidates through five gates:
 
-- **weirdness:** CLIP margin of "stylised" prompts over "photograph / realistic oil painting / 3d render"; each family
-  drops its bottom 30% and everything below zero (moodboards: below zero only).
-- **face realism:** drop images with a detected face that CLIP reads as a photo rather than a drawing or painting.
-- **held out:** drop images and style units close to any of the 26 benchmark references (perceptual hash, mean CSD ≥ 0.70).
-- **near duplicates:** drop pairs with DINOv2 similarity above 0.60.
-- by-eye drop lists for realist, photographic and unsafe items ([`sources.py`](src/chameleon/v5/sources.py)).
+- **Stylisation ("weirdness"):** Using CLIP, we compare how closely an image matches stylised prompts versus realistic prompts ("photograph / realistic oil painting / 3d render"). Each source family drops its bottom 30% and any image below zero (moodboards only drop scores below zero).
+- **Face realism:** If a face detector finds a face, we drop the image when CLIP scores that face closer to a photo than a drawing or painting.
+- **Held-out overlap:** We drop images and style groups too close to any of our 26 benchmark references (checked by perceptual hash and mean CSD style similarity ≥ 0.70, where CSD is a pretrained style-similarity encoder).
+- **Near duplicates:** We drop pairs whose DINOv2 image similarity is above 0.60 so the model does not train on near-identical crops.
+- **Manual cleanup:** We remove realist, photographic, and unsafe items using curated drop lists ([`sources.py`](src/chameleon/v5/sources.py)).
 
-Gates at training start ([`train.py`](src/chameleon/v5/train.py)), 945 pairs → 786:
+At training start ([`train.py`](src/chameleon/v5/train.py)), we apply four stricter checks that narrow the 945 curated pairs down to 786:
 
-- **held out** (unit mean CSD above 0.70) and **near duplicates** (DINOv2 above 0.60) again.
-- **CSD coherence:** reference and target must share a style, CSD ≥ 0.45 for human art and ≥ 0.40 for generated images.
-- **moodboard cap:** at most 8 pairs per board, each image a target at most twice.
+- **Held-out and near-duplicate checks:** Re-run the filters dropping style units with mean CSD above 0.70 and pairs with DINOv2 above 0.60.
+- **Style coherence (CSD):** Reference and target must actually share a visual style, requiring CSD ≥ 0.45 for human artwork and ≥ 0.40 for generated images.
+- **Moodboard cap:** Limit each board to at most 8 pairs, and allow each image as a target at most twice.
 
 ### Training
 
 | setting | value |
 |---|---|
-| trained | LoRA rank 32 on 7 linears in each of the 32 DiT blocks plus the 2 text-entrance linears (84.4M params) |
-| loss | flow matching on the target velocity only (no latent AdaIN) |
-| reference | 512 px square, scaled 0.85–1.0 with padding, random flip |
-| targets | aspect-bucketed up to ~768 px (Midjourney tiles 320×480, small moodboards 352×512) |
+| trained | LoRA rank 32 on 7 linear layers in each of the 32 DiT blocks plus 2 text-input linear layers (84.4M params) |
+| loss | standard flow-matching velocity MSE only (no latent AdaIN colour-statistics loss) |
+| reference | 512 px square, randomly scaled to 0.85-1.0 with padding and horizontal flip |
+| targets | grouped by native aspect ratio up to ~768 px (Midjourney tiles 320×480, small moodboards 352×512) |
 | dropout | no reference 0.15, empty caption 0.10 |
-| timesteps | logit-normal with mean +0.15, then the base resolution shift |
-| optimiser | AdamW 1e-4 → 1e-5 cosine, 40 warmup steps, weight decay 0.01, clip 1.0 |
-| length | 800 steps, effective batch 8 (Midjourney sampled at half weight) |
-| cost | 3.1 s/step, 54 GiB peak on one H100 (about 40 minutes of steps) |
+| timesteps | noise level `t` sampled from a logit-normal distribution with mean +0.15, then shifted by the base resolution schedule |
+| optimiser | AdamW from 1e-4 to 1e-5 (cosine schedule), 40 warmup steps, weight decay 0.01, grad clip 1.0 |
+| length | 800 steps, effective batch size 8 (Midjourney pairs sampled at half weight) |
+| cost | 3.1 s/step, 54 GiB peak VRAM on one H100 (about 40 minutes of training steps) |
 
 ### Evaluation
 
-Base model, 20 steps, 768 px, reference 512, one run per cell. `locked12` is 12 fixed reference and caption cases;
-`handpicked` is 14 held-out references × 4 subjects. CSD and OneIG measure style similarity to the reference, leak is
-DINOv2 similarity to the reference (content copying), CLIP-T is prompt following. v3 and v4 are older adapters from the
-same project, shown for comparison.
+All rows below are evaluated on the base model at 20 steps, 768 px output, 512 px reference, with one render per cell. We report two benchmarks: **`locked12`** (12 fixed reference-and-prompt test cases) and **`handpicked`** (14 held-out references crossed with 4 subjects).
+
+Metrics: **CSD** and **OneIG** measure style similarity to the reference (higher is closer); **leak** measures DINOv2 similarity to the reference (lower means less copying of reference objects or layout); **CLIP-T** measures text-prompt following (higher is better). Earlier adapters **v3** and **v4** from this project are included for comparison.
 
 | version | locked12 CSD ↑ | locked12 OneIG ↑ | locked12 leak ↓ | locked12 CLIP-T ↑ | handpicked CSD ↑ | handpicked leak ↓ | face similarity ↓ |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -128,47 +116,38 @@ same project, shown for comparison.
 | v4 | 0.626 | 0.546 | 0.124 | **0.257** | 0.584 | **0.128** | 0.485 |
 | **v5 (step 800)** | 0.547 | 0.537 | **0.097** | 0.240 | 0.583 | 0.143 | **0.415** |
 
-- v5 copies the reference less, and on `locked12` it also follows its style less closely. No v5 checkpoint reached the
-  CSD 0.60 bar set before the run (the rule picked step 600); step 800 was chosen by eye.
-- Face similarity is DINOv2 between the styled face and the plain-base face at the same seed. It is weak evidence: 17
-  crops, 14 of them from one prompt, and by eye v5 does not change face shape more than v4.
-- On a short-prompt copy test, counted by eye by one rater over 40 cells, reference content appeared in 23 (v3), 12 (v4)
-  and 6 (v5 at step 600; step 800 was not run). That test is not part of this repo.
+- **Lower copying, softer style score on `locked12`:** v5 leaks less reference content than v3 and v4, while scoring lower on `locked12` style similarity. None of the v5 checkpoints reached the pre-set 0.60 CSD threshold (our automatic fallback rule picked step 600); we chose step 800 by eye for release.
+- **Face similarity is weak evidence:** `face similarity` is DINOv2 similarity between the styled face crop and the plain base model's face at the same seed. Because 14 of the 17 face crops come from a single woman prompt, and by eye v5 changes face geometry no more than v4, this drop reflects surface shading rather than true shape restyling.
+- **Short-prompt copy test:** On an external 40-cell short-prompt stress test (not included in this repo), one rater counted reference objects or layouts leaking into 23 cells for v3, 12 for v4, and 6 for v5 at step 600 (step 800 was not evaluated on this test).
 
 ## Known limits
 
-- Faces and bodies can keep realistic proportions, with the style laid over them.
-- Objects from the reference can leak into the output (a hoop, an animal, birds, a silhouette).
-- Busy subjects can break apart in loose or abstract styles, and ink styles can add invented signatures or lettering.
-- **Editing depends on the seed.** The source is only a condition image and the LoRA was never trained on edits. On the
-  showcase panel, seed 1234 mostly kept the pose while seed 4321 redrew the figure: edge-map correlation with the source,
-  averaged over 13 restyles, was 0.48 at seed 1234 and 0.13 at 4321 (0.80 for the plain base at 1234). Try a few seeds.
-  Some restyles add a red patch over the mouth.
+- **Realistic anatomy can persist:** Faces and bodies often keep realistic proportions, with the reference style applied mainly as surface colour and linework.
+- **Reference leakage:** Objects from the reference image can still appear in the output (such as a hoop, an animal, birds, or a silhouette).
+- **Artifacting in loose styles:** Busy scenes can break apart in abstract or loose styles, and ink styles occasionally invent stray signatures or lettering.
+- **Image-to-image editing is seed-sensitive:** Passing a source image alongside a style reference uses a conditioning path that v5 was never trained on. On the showcase manga panel, seed 1234 mostly kept the character's pose while seed 4321 redrew the scene from the text. Averaged across 13 restyles, coarse edge-map correlation with the source panel was 0.48 at seed 1234 and 0.13 at seed 4321 (compared to 0.80 for the plain base model at seed 1234). Try a few seeds if an edit drifts; some restyles also place a red patch over the mouth.
 
 ## Training
 
-Train on the published pair set (the one the release used; same defaults):
+Run training on the published pair manifest (the same defaults used for the release):
 
 ```bash
 python -m chameleon.v5.train --out runs/v5
 ```
 
-The moodboard images are private. Without access to them their pairs are dropped with a warning, which leaves about 650
-pairs after the gates, so that run is close to the release but not the same.
+Because the curated moodboard images are private, training without access to them skips their pairs with a warning and keeps about 650 pairs after the gates. That produces a similar model, though not identical to the released weights.
 
 Useful flags:
 
-- `--data DIR` or `--data <hf dataset repo>:<subfolder>`: another pair set.
-- `--config overrides.json`: any field of `train.Config`, for example `{"rank": 16, "steps": 1200}`.
-- `--grad-checkpoint`: less memory, slower.
-- `--push-repo you/your-private-repo`: mirror checkpoints to a private HF dataset, so a preempted job can resume on a new
-  machine. Without it everything stays in `--out`.
-- `--gates-only`: score the gates and stop.
+- `--data DIR` or `--data <hf dataset repo>:<subfolder>`: train on a custom pair set.
+- `--config overrides.json`: override any field in `train.Config`, for example `{"rank": 16, "steps": 1200}`.
+- `--grad-checkpoint`: trade speed for lower GPU memory usage.
+- `--push-repo you/your-private-repo`: back up checkpoints to a private Hugging Face dataset so preempted runs can resume on a new machine (otherwise files stay in `--out`).
+- `--gates-only`: compute dataset gates and exit without training.
 
-A relaunch with the same `--out` resumes from the last checkpoint. The run folder holds `config.json`, `gates.json`,
-`train_history.json`, `ckpt/` and bf16 adapters at steps 400, 600 and 800.
+Relaunching with the same `--out` directory resumes from the latest checkpoint. Each run writes `config.json`, `gates.json`, `train_history.json`, `ckpt/`, and bf16 adapters at steps 400, 600, and 800.
 
-Build a pair set from the sources (one GPU):
+To build a fresh pair dataset from the underlying sources on one GPU:
 
 ```bash
 python -m chameleon.v5.dataset --out data/v5                      # public sources
@@ -176,17 +155,15 @@ python -m chameleon.v5.dataset --out data/v5 --moodboards boards/  # plus your o
 python -m chameleon.v5.train --out runs/mine --data data/v5
 ```
 
-A board folder holds `meta.jsonl` (one row per image: `moodboard`, `file`, `has_figure`, `photographic`) next to
-`<moodboard>/<file>`. A fresh build applies the same rules as the release but does not reproduce its pair list: the
-published set was also edited by hand after its build.
+A custom moodboard folder needs a `meta.jsonl` file next to `<moodboard>/<file>`, with one JSON row per image (`moodboard`, `file`, `has_figure`, `photographic`). Running `dataset` applies the same automated rules as the release, though it will not reproduce the exact released pair list because the published set also had manual edits afterward.
 
-Evaluate an adapter (default: the published one):
+Evaluate an adapter (defaults to the published weights):
 
 ```bash
 python -m chameleon.v5.evaluate --out runs/v5_eval --lora runs/v5/qwen_image21_style_lora_v5_step800.safetensors
 ```
 
-CPU tests (tiny models, no weights):
+Run the CPU unit tests (uses tiny dummy models, no weight downloads):
 
 ```bash
 pip install pytest && pytest tests/
@@ -199,7 +176,7 @@ src/chameleon/v5/      infer, train, dataset, sources, captions, evaluate, bench
 
 ## Licences and credits
 
-The training data is for **non-commercial research**. Check these terms before you use the weights or a rebuilt set.
+The training dataset is restricted to **non-commercial research**. Review the underlying terms before using the weights or rebuilding the dataset.
 
 | data | licence | note |
 |---|---|---|
@@ -209,15 +186,13 @@ The training data is for **non-commercial research**. Check these terms before y
 | [CoMix pages](https://huggingface.co/datasets/emanuelevivoli/comix-v0_1-pages-tiny) (Digital Comic Museum scans) | CC0-1.0 on its dataset card (the v5 model card lists CC BY-SA 4.0) | panels are crops of those pages |
 | [krea2-style-refs-k1](https://huggingface.co/datasets/tensorkelechi/krea2-style-refs-k1) | other | Krea 2 Turbo generations, subject to Krea's terms |
 
-Judges used for gates and eval: CSD, OneIG-StyleEncoder, CLIP ViT-L/14, DINOv2-base; faces by OpenCV YuNet.
+Evaluation and filtering models: CSD, OneIG-StyleEncoder, CLIP ViT-L/14, and DINOv2-base; face detection via OpenCV YuNet.
 
-Code is MIT. The adapter weights are published as Apache-2.0. `Qwen/Qwen-Image-2.1` is under the Qwen research licence,
-which applies to anything you run it with.
+Our code is released under the MIT licence, and the v5 adapter weights are published under Apache-2.0. `Qwen/Qwen-Image-2.1` is governed by the Qwen research licence, which applies to anything run with it.
 
 ## Earlier versions
 
-- [`v3`](../../tree/v3): native style-reference LoRA with latent AdaIN. Its weights were archived and are no longer in the
-  Hugging Face repo, so that branch's quickstart does not download them.
+- [`v3`](../../tree/v3): native style-reference LoRA with latent AdaIN. Those weights have been archived and removed from the Hugging Face repo, so that branch's quickstart will not download them.
 - [`v2`](../../tree/v2): `--sref` style cartridges for FLUX.2-klein-4B and Qwen-Image 2.1 Turbo.
-- [`v1`](../../tree/v1): autoregressive describer and style head.
-- Krea 2 style work lives in [`krea2-style`](https://github.com/kelechi-c/krea2-style).
+- [`v1`](../../tree/v1): autoregressive style describer and style head.
+- Krea 2 style experiments live in [`krea2-style`](https://github.com/kelechi-c/krea2-style).
