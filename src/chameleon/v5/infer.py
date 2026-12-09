@@ -2,6 +2,7 @@
 
     python -m chameleon.v5.infer --ref style.png --prompt "a red fox on a stone bridge" --out fox.png
     python -m chameleon.v5.infer --ref style.png --source panel.png --out restyled.png
+    python -m chameleon.v5.infer --backend sparrow --sparrow ../sparrow --vram 6 --ref style.png --prompt "..."
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import torch
 from PIL import Image
 
 from chameleon.qport import model as qm
-from chameleon.v5 import model
+from chameleon.v5 import model, sparrow
 from chameleon.v5.common import EDIT_PROMPT, LORA_FILE, LORA_REPO, TRIGGER, fit, say
 
 
@@ -46,9 +47,13 @@ def adapter_path(lora: str | None = None) -> pl.Path:
     return pl.Path(hf_hub_download(LORA_REPO, LORA_FILE))
 
 
-def load(lora: str | None = None) -> Models:
-    """Base model with the v5 adapter attached."""
+def load(lora: str | None = None, backend: str = "diffusers", sparrow_dir: str | None = None,
+         base: str | None = None, vram: float | None = None) -> Models | sparrow.SparrowModels:
+    """Base model with the v5 adapter attached. backend "sparrow" streams the base from disk instead of keeping it on
+    the gpu (sparrow_dir: its checkout, base: local weights dir, vram: gib budget)."""
     path = adapter_path(lora)
+    if backend == "sparrow":
+        return sparrow.load(path, sparrow_dir, base, vram)
     core, enc, proc = model.load_models()
     model.load_adapter(core.dit, path)
     core.dit.eval()
@@ -62,9 +67,13 @@ def photo_size(w: int, h: int, long_side: int = Settings.long_side) -> tuple[int
 
 
 @torch.inference_mode()
-def sample(m: Models, prompt: str, images: list[Image.Image], seed: int, size: tuple[int, int],
+def sample(m: Models | sparrow.SparrowModels, prompt: str, images: list[Image.Image], seed: int, size: tuple[int, int],
            steps: int) -> Image.Image:
     """One cfg-1 render of `prompt` (as given) with condition images at their own sizes; size = output (width, height)."""
+    if isinstance(m, sparrow.SparrowModels):
+        im, stats = sparrow.sample(m, prompt, images, seed, size, steps)
+        say(f"sparrow: {stats['total_s']} s, peak {stats['peak_mib']} mib, {stats['step_s']} s/step")
+        return im
     shape = (size[1] // 16, size[0] // 16)
     text = qm.encode(m.enc, m.proc, prompt, images)
     if images:
@@ -76,12 +85,12 @@ def sample(m: Models, prompt: str, images: list[Image.Image], seed: int, size: t
                        sigmas=model.base_sigmas(steps, shape[0] * shape[1]))
 
 
-def generate(m: Models, ref: Image.Image, content: str, seed: int = 1234, cfg: Settings = Settings()) -> Image.Image:
+def generate(m: Models | sparrow.SparrowModels, ref: Image.Image, content: str, seed: int = 1234, cfg: Settings = Settings()) -> Image.Image:
     """Text-to-image in the style of `ref`. `content` names the content only: no style, medium or lighting words."""
     return sample(m, TRIGGER + content, [fit(ref, (cfg.ref_px,) * 2)], seed, (cfg.res,) * 2, cfg.steps)
 
 
-def restyle(m: Models, source: Image.Image, ref: Image.Image, seed: int = 1234,
+def restyle(m: Models | sparrow.SparrowModels, source: Image.Image, ref: Image.Image, seed: int = 1234,
             keep: str = "its subject, pose and composition", cfg: Settings = Settings()) -> Image.Image:
     """Redraw `source` in the style of `ref` (condition images [source, ref]). not a trained mode: the seed decides how
     much of the source layout survives."""
@@ -101,6 +110,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--out", default="out.png")
     ap.add_argument("--lora", help="local adapter file (default: the published v5 adapter)")
+    ap.add_argument("--backend", choices=("diffusers", "sparrow"), default="diffusers",
+                    help="sparrow: stream the base from disk for small gpus (6 gb and up)")
+    ap.add_argument("--sparrow", help="sparrow checkout (default: $SPARROW_DIR)")
+    ap.add_argument("--base", help="sparrow: local Qwen-Image-2.1 dir (default: $SPARROW_MODEL or the hub download)")
+    ap.add_argument("--vram", type=float, help="sparrow: gib of vram to use (default: all free vram)")
     return ap.parse_args(argv)
 
 
@@ -109,7 +123,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     ref = Image.open(args.ref).convert("RGB")
     source = None if args.source is None else Image.open(args.source).convert("RGB")
-    m = load(args.lora)
+    m = load(args.lora, args.backend, args.sparrow, args.base, args.vram)
     im = (generate(m, ref, args.prompt, args.seed) if source is None
           else restyle(m, source, ref, args.seed, args.keep))
     pl.Path(args.out).parent.mkdir(parents=True, exist_ok=True)

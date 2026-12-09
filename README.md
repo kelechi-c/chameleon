@@ -9,7 +9,7 @@ Weights: [`tensorkelechi/qwen-image-2.1-styleref-lora`](https://huggingface.co/t
 ![v5 text to image on six held-out style references](https://huggingface.co/tensorkelechi/qwen-image-2.1-styleref-lora/resolve/main/assets/v5/qwen_v5_t2i_sheet_heldout.jpg)
 
 ## Quickstart
-needs a CUDA GPU with at least 32gb vram. The base diffusion transformer (DiT) and text encoder weigh about 32 GB together (bf16), and our loader keeps both in GPU memory. I haven't tested on smaller GPUs, only H100 for now. (for rtx 50+ series users with ~32gb vram, check out [magpie](https://github.com/kelechi-c/magpie)!.
+needs a CUDA GPU with at least 32gb vram. The base diffusion transformer (DiT) and text encoder weigh about 32 GB together (bf16), and our loader keeps both in GPU memory. For smaller GPUs (6 GB and up), see [low-VRAM setups with sparrow](#low-vram-setups-with-sparrow) below. (for rtx 50+ series users with ~32gb vram, check out [magpie](https://github.com/kelechi-c/magpie)!.
 
 ```bash
 git clone https://github.com/kelechi-c/chameleon && cd chameleon
@@ -43,6 +43,18 @@ infer.restyle(m, Image.open("panel.png"), ref, seed=1234).save("restyled.png")
 ```
 
 By default, the inference script generates a 768×768 image, center-crops the reference to 512×512, runs 20 Euler steps on the base schedule with cfg off, and prepends `qwen_styleref_transfer, Use image 1 as the exact style reference. `. Keep your prompt focused on content only, with no style, medium, lighting, or quality words. We have not fully evaluated this adapter on Qwen-Image 2.1 Turbo (compute reasons).
+
+### low-VRAM setups with sparrow
+
+[sparrow](https://github.com/kelechi-c/sparrow) runs the same bf16 base on GPUs much smaller than the model by streaming weights from disk (NVMe, Linux), with no quantization. Install it in its own environment (it needs a newer torch; see its README), point Chameleon at it, and pass a local `Qwen/Qwen-Image-2.1` folder (without `--base`, it downloads the release revision):
+
+```bash
+git clone https://github.com/kelechi-c/sparrow ../sparrow
+python -m chameleon.v5.infer --backend sparrow --sparrow ../sparrow --base /path/to/Qwen-Image-2.1 --vram 6 \
+  --ref style.png --prompt "a wolf howling on a snowy ridge under a full moon" --out wolf.png
+```
+
+`--vram` is the GiB budget (default: all free VRAM). In Python: `infer.load(backend="sparrow", sparrow_dir="../sparrow", base="/path/to/Qwen-Image-2.1", vram=6)`, then `generate` / `restyle` as above. On an RTX 3050 6 GB with 7.5 GB RAM, the default 768×768 text-to-image takes about 77 s (5.2 GB peak VRAM) and a 544×832 restyle about 67 s. Style matches the H100 renders, but the same seed gives a different composition on a different GPU and sampler.
 
 ## Showcase
 
