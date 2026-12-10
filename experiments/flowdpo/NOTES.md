@@ -92,3 +92,7 @@
 - Checks after the run: all 828 images behind the 330 curated rows are on HF. New collapse rule on pilot rows: 07 (blurred portrait, missed before) and 17 now fire on `clip_drop`; 21 (the acceptable owl) still fires, on `siglip_drop`. So the tag is better but also catches caption drift.
 - `dpo_train.py` reads all of `m1_curated.jsonl`, including the 36 face_contrast rows; leaving them out needs a filtered pair file (`--pairs`) or a loser-kind filter.
 - 102 clean k1 winners were cut by the 420 cap. `--max-pairs 522` would render only those (about 30 min of A40).
+
+### 2026-12-10 — M2 launch problems
+- No Community A100 80GB (PCIe or SXM) could be provisioned and Secure PCIe had no stock; Secure SXM ($2.19/h) does not fit the $3 cap for the full run. The user chose an A40 48GB.
+- First A40 pod (3.5 min, about $0.03): `scp -r` of the v5 base-render folder ended with `scp: Connection closed` and the runner removed the pod. M1 only copied single files. Fix: `mkdir` plus a plain multi-file `scp`, with three tries.

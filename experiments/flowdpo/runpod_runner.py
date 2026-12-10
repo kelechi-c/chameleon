@@ -160,9 +160,19 @@ def ssh(ip: str, port: str, command: str) -> list[str]:
     return ["ssh", *OPTS, "-p", port, f"root@{ip}", command]
 
 
-def scp(ip: str, port: str, src: pl.Path, dst: str) -> None:
-    """Copy one file to the pod."""
-    run(["scp", *OPTS, *(["-r"] if src.is_dir() else []), "-P", port, str(src), f"root@{ip}:{dst}"])
+def scp(ip: str, port: str, src: pl.Path, dst: str, tries: int = 3) -> None:
+    """Copy one file, or the files of one flat folder, to the pod. no `scp -r`: it closed the connection on a pod."""
+    sources = [str(src)]
+    if src.is_dir():
+        run(ssh(ip, port, f"mkdir -p {dst}"), timeout=60)
+        sources, dst = sorted(str(p) for p in src.iterdir() if p.is_file()), f"{dst}/"
+    for n in range(tries):
+        got = run(["scp", *OPTS, "-P", port, *sources, f"root@{ip}:{dst}"], check=False)
+        if not got.returncode:
+            return
+        print(f"scp {src.name} failed ({got.stderr.strip()[-200:]}), try {n + 1} of {tries}")
+        time.sleep(10)
+    raise RuntimeError(f"scp {src.name} failed {tries} times")
 
 
 def deadline_command(hard: float, tail_s: int) -> str:
