@@ -64,3 +64,28 @@
 - `rest.runpod.io` returned NXDOMAIN from local, Cloudflare and Google resolvers, so `runpodctl pod create/list/delete` fail (`runpodctl get pod` and `user` still work). Broke: pod creation. Fix: `runpod_runner.py` calls the GraphQL API (`api.runpod.io/graphql`) directly.
 - First M1 pod (community L40S, 3 min, about $0.03) failed at `pip`: the RunPod `ubuntu2404` image's system Python refuses installs (PEP 668). Fix: `runpod_m1.sh` installs into a `--system-site-packages` venv and checks every import before the build. The same package list and `build_pairs` import resolve on a local Python 3.12 venv.
 - Second M1 pod (community L40S, about 9 min, about $0.14) was removed while its job was healthy: `cmd && setsid nohup ... &` over ssh backgrounds the whole chain, whose subshell keeps the ssh channel open, so the launcher waited on the job, the connection dropped and the error path removed the pod. Nothing had been uploaded yet. Fix: `setsid -f` with all streams redirected, ssh keepalives, and the log is saved before any error-path removal.
+
+### 2026-12-10 — M1 built (330 curated pairs), owner claude-sonnet-5-5/claude-code (T3 sub-agent)
+- **Run:** RunPod A40 48 GB (secure cloud, $0.59/h; no community A40 exists and community 48 GB was out of stock), 107 min, $1.05, built at `376077f4`. With the two failed L40S starts M1 cost $1.22. The user raised the original $0.85 cap during the run. Balance after: $10.82, no pods.
+- **Data:** public `tensorkelechi/chameleon-flowdpo-data` `m1/` (470 losers). Local `out/m1/`. Train on `m1_curated.jsonl`.
+- **Pool:** 786 eligible - 138 moodboard (pixels are private, the output repo is public) = 648 (mj, comix, oldbook, wikiart and k1; k1 was added because the four named sources hold only 316).
+
+| source | eligible | clean winners | candidates | rendered v5 / fc | kept v5 / fc |
+|---|---|---|---|---|---|
+| mj | 84 | 66 | 66 | 66 / 4 | 38 / 3 |
+| comix | 109 | 100 | 100 | 100 / 38 | 84 / 28 |
+| oldbook | 47 | 42 | 42 | 42 / 2 | 31 / 0 |
+| wikiart | 76 | 37 | 37 | 37 / 6 | 24 / 5 |
+| k1 | 332 | 277 | 175 (cap 420) | 175 / 0 | 117 / 0 |
+| total | 648 | 522 | 420 | 420 / 50 | 294 / 36 = **330** |
+
+| kept (n=330) | siglip_t | oneig | csd | dino (lower = better) | clip_t | face_margin (n=93) | sharpness |
+|---|---|---|---|---|---|---|---|
+| winner | 0.162 | 0.840 | 0.752 | 0.376 | 0.258 | 0.042 | 4396 |
+| loser | 0.154 | 0.594 | 0.643 | 0.387 | 0.237 | 0.031 | 4777 |
+
+- **Keep reasons** (a pair can have several): style 271, collapse 115, leak 82, face 14. Rejected: loser_style_better 73, no_clear_signal 67.
+- **Face contrast failed as designed.** Probe: at scale 0.0 one of two portraits copied the reference (dino 0.94) and the other missed the face gap; 0.25 missed it too (0.027 < 0.03) and was only the fallback. With a reference attached the base draws in the reference's style, often cleaner than v5. Only 7 of the 36 kept face_contrast pairs have the `face` reason. 38 of the 50 are comix panels: "portrait" in practice meant any detected drawn face. **For M2: leave `loser_kind=face_contrast` out by default, or ablate it.** A photo-face loser would need base renders without the reference (not run).
+- **Weak spots of the kept set.** mj winners are upscaled 216x328 tiles (sharpness 298 vs 787 for their losers). Pairs kept only on collapse (21) or leak (22) look weakest on the sheet. Captions describe the winner, which biases the siglip_t / clip_t drop. A stricter set (reason includes style or face) is 278 pairs, 243 without face_contrast.
+- Photo-face bleed (`h03`) still has no clear counterpart: face_margin means are positive (drawn) on both sides.
+- **Next:** M2 on the 294 v5 pairs; accept if style on `locked12` / `handpicked_v2` rises without dino leak or prompt score getting worse.
