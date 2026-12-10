@@ -14,7 +14,8 @@ IMAGE="docker.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime"
 HERE="$(dirname "$(readlink -f "$0")")"
 NAME="${NAME:-tastedpo-${COMMIT:0:7}}"
 nebius -p "$PROFILE" ai job create --parent-id "$(nebius config get parent-id -p "$PROFILE")" --name "$NAME" \
-  --image "$IMAGE" --platform "$PLATFORM" --preset 1gpu-16vcpu-200gb --timeout 3h --preemptible --follows-spot-price --restart-policy never --disk-size 250Gi \
+  --image "$IMAGE" --platform "$PLATFORM" --preset 1gpu-16vcpu-200gb --timeout 3h --preemptible \
+  --follows-spot-price --restart-policy never --disk-size 250Gi \
   --env "COMMIT=$COMMIT" --env-secret "HF_TOKEN=$SECRET" \
   --inject-file "$HERE/job.sh:/opt/job.sh" --container-command bash --args /opt/job.sh \
   --async --format json "$@"
