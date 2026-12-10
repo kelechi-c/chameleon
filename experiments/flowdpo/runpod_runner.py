@@ -135,7 +135,7 @@ def ssh_target(pod_id: str, timeout: float = 600) -> tuple[str, str]:
 
 
 OPTS: list[str] = ["-i", str(KEY), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                   "-o", "ConnectTimeout=20", "-o", "LogLevel=ERROR", "-o", "BatchMode=yes"]
+                   "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "LogLevel=ERROR", "-o", "BatchMode=yes"]
 
 
 def ssh(ip: str, port: str, command: str) -> list[str]:
@@ -172,11 +172,15 @@ def up(cfg: PodConfig) -> None:
         scp(ip, port, TOKEN, "/root/.hf_token")
         left = int(created + hard - time.time())
         env = f"GIT_SHA={sha} HARD_SECONDS={left} RENDER_DEADLINE={int(created + hard - cfg.tail_s)}"
-        run(ssh(ip, port, f"chmod 600 /root/.hf_token && {env} setsid nohup bash "
-                          "/root/chameleon/experiments/flowdpo/runpod_m1.sh > /root/run.log 2>&1 < /dev/null &"))
+        # `;` and `setsid -f` with every stream redirected: nothing of the job may hold the ssh channel open
+        run(ssh(ip, port, f"chmod 600 /root/.hf_token; export {env}; setsid -f bash "
+                          "/root/chameleon/experiments/flowdpo/runpod_m1.sh > /root/run.log 2>&1 < /dev/null"), timeout=60)
         print(f"job started at {sha[:8]} after {time.time() - created:.0f}s")
     except BaseException:
-        remove(pod_id)
+        if state := json.loads(STATE.read_text()):
+            if "ip" in state:
+                LOG.write_text(run(ssh(state["ip"], state["port"], "cat /root/run.log"), timeout=60, check=False).stdout)
+        down()
         raise
 
 
