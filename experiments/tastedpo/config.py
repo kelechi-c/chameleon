@@ -123,8 +123,12 @@ class EvalConfig:
     ref_seed: int = 1234  # the v5 showcase seed, so the v5-only column matches its renders
     sft_best: int = 200  # checkpoints composed with v5: priors, rerun with --sft-best / --dpo-best after a look
     dpo_best: int = 50
-    refs_repo: str = "tensorkelechi/chameleon-private-eval"  # private: needs HF_TOKEN
+    # private (needs HF_TOKEN). the refs are read from it and every output that shows them is pushed back to it
+    refs_repo: str = "tensorkelechi/chameleon-private-eval"
     refs_dir: str = "qwen_v5_showcase/inputs/refs"  # the updated handpicked_v2 set of 2026-12-08 (it has no h05)
     styles: tuple[str, ...] = ("h01", "h02", "h03", "h09", "h11", "h13", "k087", "k207", "k354", "k37b", "k6f6",
                                "k9f6", "kdba")
-    portraits: tuple[str, ...] = ("h03", "k354", "k9f6")  # also get a close-up face prompt
+    old_repo: str = "tensorkelechi/chameleon-krea2-cache"  # public: the previous set, for the extra refs
+    old_dir: str = "showcase_handpicked_v2/inputs"
+    old_styles: tuple[str, ...] = ("h05",)  # a face failure case the updated set dropped; labelled <name>_old
+    portraits: tuple[str, ...] = ("h03", "h05_old", "k354", "k9f6")  # also get a close-up face prompt

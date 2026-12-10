@@ -263,7 +263,9 @@ def test_merge_matches_the_applied_delta_and_restores_bit_for_bit() -> None:
 
 def test_style_eval_covers_the_updated_handpicked_set() -> None:
     cfg = EvalConfig()
-    assert len(cfg.styles) == 13 and "h05" not in cfg.styles and set(cfg.styles) == set(eval_taste.STYLE_PROMPTS)
-    jobs = eval_taste.style_jobs(cfg, {s: Image.new("RGB", (8, 8)) for s in cfg.styles})
-    assert len(jobs) == len({j[0] for j in jobs}) == 13 * 2 + 3 and {j[3] for j in jobs} == {1234}
-    assert [j[0] for j in jobs if j[0].startswith("h03")] == ["h03_a", "h03_b", "h03_f"]
+    assert len(cfg.styles) == 13 and "h05" not in cfg.styles and cfg.old_styles == ("h05",)
+    keys = [*cfg.styles, "h05_old"]
+    assert set(keys) == set(eval_taste.STYLE_PROMPTS)
+    jobs = eval_taste.style_jobs(cfg, {s: Image.new("RGB", (8, 8)) for s in keys})
+    assert len(jobs) == len({j[0] for j in jobs}) == 14 * 2 + 4 and {j[3] for j in jobs} == {1234}
+    assert [j[0] for j in jobs if j[0].startswith("h05")] == ["h05_old_a", "h05_old_b", "h05_old_f"]

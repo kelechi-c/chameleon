@@ -1,5 +1,6 @@
 """Two sheets. benchmark: base | every sft checkpoint | every dpo checkpoint on 16 fixed prompts. style: the updated
-handpicked_v2 refs under v5 alone, v5 + best sft and v5 + best dpo.
+handpicked_v2 refs (plus the old h05) under v5 alone, v5 + best sft and v5 + best dpo. the benchmark goes to the public
+repo (eval/); anything that shows a ref goes to the private one (taste_eval/).
 
     PYTHONPATH=src:. python -m experiments.tastedpo.eval_taste [--sft-best 300 --dpo-best 25]
 
@@ -66,6 +67,7 @@ STYLE_PROMPTS: dict[str, tuple[str, str]] = {  # the two subjects each ref had i
              "A tugboat pushing a barge along a river past factory chimneys"),
     "kdba": ("A sailboat on the sea under a large sun",
              "A ringed planet with three moons over a rocky alien landscape"),
+    "h05_old": (benchmark.HP_PROMPTS[0][1], benchmark.HP_PROMPTS[3][1]),  # woman and owl of the v5 benchmark
 }
 PORTRAIT: str = benchmark.H03_PROMPTS[1][1]  # close-up woman: where over-polished faces show
 Job = tuple[str, str, list[Image.Image], int]  # key, full prompt, condition images, seed
@@ -105,9 +107,21 @@ def checkpoint(cfg: EvalConfig, data: pl.Path, folder: str, adapter: str, step: 
 
 def style_jobs(cfg: EvalConfig, refs: dict[str, Image.Image]) -> list[Job]:
     """Two subjects per ref, plus the face close-up on the portrait styles."""
-    prompts = [(s, i, p) for s in cfg.styles for i, p in enumerate(STYLE_PROMPTS[s])]
-    prompts += [(s, 2, PORTRAIT) for s in cfg.portraits if s in cfg.styles]
+    prompts = [(s, i, p) for s in refs for i, p in enumerate(STYLE_PROMPTS[s])]
+    prompts += [(s, 2, PORTRAIT) for s in cfg.portraits if s in refs]
     return [(f"{s}_{'abf'[i]}", TRIGGER + p, [refs[s]], cfg.ref_seed) for s, i, p in sorted(prompts)]
+
+
+def load_refs(cfg: EvalConfig, data: pl.Path) -> dict[str, Image.Image]:
+    """The updated refs from the private repo and the extra old ones from the public cache, center-fit."""
+    files = {s: (cfg.refs_repo, f"{cfg.refs_dir}/{s}.png") for s in cfg.styles}
+    files |= {f"{s}_old": (cfg.old_repo, f"{cfg.old_dir}/{s}.png") for s in cfg.old_styles}
+    out = {}
+    for key, (repo, name) in files.items():
+        pull(repo, [name], data)
+        with Image.open(data / name) as im:
+            out[key] = fit(im.convert("RGB"), (cfg.ref_px,) * 2)
+    return out
 
 
 def column(render: tp.Callable[[Job], Image.Image], jobs: list[Job], out: pl.Path, rel: str,
@@ -125,7 +139,7 @@ def column(render: tp.Callable[[Job], Image.Image], jobs: list[Job], out: pl.Pat
         with Image.open(path) as im:
             ims.append(im.convert("RGB"))
     say(f"column {rel}")
-    push(push_repo, out, [f"{rel}/*.png"], f"eval {rel}", "eval")
+    push(push_repo, out, [f"{rel}/*.png"], f"eval {rel}", out.name)
     return ims
 
 
@@ -133,19 +147,18 @@ def run(cfg: EvalConfig, data: pl.Path, push_repo: str | None) -> None:
     """Every column, then both sheets."""
     from safetensors.torch import load_file
 
-    out = data / "eval"
+    out, styled_out = data / "eval", data / "taste_eval"  # same names as the folders on the hub
     out.mkdir(parents=True, exist_ok=True)
+    styled_out.mkdir(parents=True, exist_ok=True)
+    private = cfg.refs_repo if push_repo else None
     if push_repo:
-        pull(cfg.repo, ["eval/bench/*", "eval/style/*"], data)
+        pull(cfg.repo, ["eval/bench/*"], data)
+        pull(cfg.refs_repo, ["taste_eval/style/*"], data)
     runs = {"sft": (SFT_FOLDER, SFT_ADAPTER, cfg.sft_steps, cfg.sft_best),
             "dpo": (DPO_FOLDER, DPO_ADAPTER, cfg.dpo_steps, cfg.dpo_best)}
     paths = {(kind, step): checkpoint(cfg, data, folder, adapter, step)
              for kind, (folder, adapter, steps, best) in runs.items() for step in sorted({*steps, best})}
-    pull(cfg.refs_repo, [f"{cfg.refs_dir}/{s}.png" for s in cfg.styles], data)
-    refs = {}
-    for s in cfg.styles:
-        with Image.open(data / cfg.refs_dir / f"{s}.png") as im:
-            refs[s] = fit(im.convert("RGB"), (cfg.ref_px,) * 2)
+    refs = load_refs(cfg, data)
 
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     pin(cfg.base, cfg.base_rev)
@@ -174,7 +187,7 @@ def run(cfg: EvalConfig, data: pl.Path, push_repo: str | None) -> None:
     v5 = infer.adapter_path()
     tag = digest(v5)
     style = model.load_adapter(dit, v5)
-    styled = {"v5 ref": column(render, jobs, out, f"style/v5-{tag}", push_repo)}
+    styled = {"v5 ref": column(render, jobs, styled_out, f"style/v5-{tag}", private)}
     model.detach(dit, style)
     for kind, (_, _, _, best) in runs.items():
         mods = model.attach(dit, names, 16, 16, 0)
@@ -183,18 +196,19 @@ def run(cfg: EvalConfig, data: pl.Path, push_repo: str | None) -> None:
         model.detach(dit, mods)  # mods keep the base linears
         style = model.load_adapter(dit, v5)
         rel = f"style/v5-{tag}+{kind}{best}-{digest(paths[kind, best])}-a{cfg.ref_alpha}"
-        styled[f"v5 + {kind} {best}"] = column(render, jobs, out, rel, push_repo)
+        styled[f"v5 + {kind} {best}"] = column(render, jobs, styled_out, rel, private)
         model.detach(dit, style)
         restore(mods, plain)
 
     sheet([(name, [cols[h][i] for h in cols]) for i, (name, _) in enumerate(PROMPTS)], list(cols)).save(
         out / "taste_eval_sheet.jpg", quality=88)
     sheet([(job[0], [job[2][0], *(styled[h][i] for h in styled)]) for i, job in enumerate(jobs)],
-          ["style ref", *styled]).save(out / "taste_style_sheet.jpg", quality=88)
+          ["style ref", *styled]).save(styled_out / "taste_style_sheet.jpg", quality=88)
     write_json(out / "eval_config.json", dc.asdict(cfg) | dict(
         adapters={f"{k}{s}": digest(p) for (k, s), p in paths.items()}, v5=v5.name, prompts=dict(PROMPTS),
         style_prompts={j[0]: j[1] for j in jobs}, torch=torch.__version__, dev=qm.DEV))
-    push(push_repo, out, ["*.jpg", "*.json", "bench/*.png", "style/*.png"], "eval sheets", "eval", required=True)
+    push(push_repo, out, ["*.jpg", "*.json", "bench/*.png"], "benchmark sheet", "eval", required=True)
+    push(private, styled_out, ["*.jpg", "style/*.png"], "style sheet", "taste_eval", required=True)
 
 
 def main(argv: list[str] | None = None) -> None:

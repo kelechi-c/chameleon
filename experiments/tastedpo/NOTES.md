@@ -44,8 +44,11 @@
 - DPO went from 300 steps to 150 with the cosine ending at 150, so steps 25-75 run at a higher lr than the same steps of a 300-step run.
 - The shared loop, schedule, resume and preflight search live in `train_taste_dpo.py`. Each arm has its own out dir, hub folder and adapter name; a shared `ckpt/state.pt` would have made DPO "resume" from SFT.
 - **Eval** (`eval_taste.py`): benchmark sheet = base + 4 SFT + 5 DPO checkpoints at alpha 1.0 on the 16 prompts. Style sheet = v5 alone, v5 + SFT, v5 + DPO at alpha 0.6, on the updated `handpicked_v2` set of 2026-12-08 (13 refs, two v5-showcase prompts each, plus a face close-up on h03, k354, k9f6; seed 1234).
-  - **h05 is not in the updated set**, so it is not evaluated; k9f6 and k354 are the other face styles.
-  - The refs come from the private `chameleon-private-eval` repo (needs `HF_TOKEN`).
+  - h05 is not in the updated set. It is added as a labelled extra, `h05_old` (from the public cache), because the M2
+    face critique rests on it. `old_styles=()` in `EvalConfig` drops it.
+  - The updated refs come from the private `chameleon-private-eval` repo (needs `HF_TOKEN`), and the seven `k*` ones
+    exist only there. So **the style renders and style sheet are pushed there (`taste_eval/`), not to the public
+    dataset**; only the benchmark (neutral prompts) is public. The local copy is `out/taste_eval/`.
   - "Best" checkpoints default to SFT 200 and DPO 50. These are priors, not measurements: look at the benchmark sheet, then rerun `eval_taste --sft-best N --dpo-best M` (only the new columns render). No metric is computed here.
 
 **Tests.** `pytest experiments/tastedpo/tests/` on cpu: 23 passed. Added: SFT loss parity and gradients, both checkpoint schedules with their pushes, own-state resume, merge / restore bit-exactness, the 13-ref set, and an end-to-end smoke of all five stages with a tiny fake dit. Nothing has run on a gpu yet, so memory, step time and `--compile` are untested.

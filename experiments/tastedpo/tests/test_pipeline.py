@@ -109,8 +109,10 @@ def test_all_stages_run(tmp_path: pl.Path, monkeypatch: pytest.MonkeyPatch) -> N
                    torch.zeros(2, dtype=torch.bool)])))
     ecfg = EvalConfig(steps=2, res=128, ref_px=64, sft_steps=(1, 2), dpo_steps=(1,), sft_best=3, dpo_best=1)
     (tmp_path / ecfg.refs_dir).mkdir(parents=True)
+    (tmp_path / ecfg.old_dir).mkdir(parents=True)
     for s in ecfg.styles:
         Image.new("RGB", (64, 64), (10, 80, 120)).save(tmp_path / ecfg.refs_dir / f"{s}.png")
+    Image.new("RGB", (64, 64), (200, 80, 20)).save(tmp_path / ecfg.old_dir / "h05.png")
     save_file(model.lora_state(model.attach(tiny_dit(), model.lora_names(32), 16, 16, 7)),
               str(sft_out / "taste_sft_r16_step2.safetensors"))
     before = {k: v.clone() for k, v in eval_core.dit.state_dict().items()}
@@ -118,12 +120,20 @@ def test_all_stages_run(tmp_path: pl.Path, monkeypatch: pytest.MonkeyPatch) -> N
     after = eval_core.dit.state_dict()
     assert all(torch.equal(after[k.replace(".weight", ".base.weight") if k.replace(".weight", ".base.weight") in after else k], v)
                for k, v in before.items())  # the merged taste weights were put back bit for bit
-    ev = tmp_path / "eval"
-    assert (ev / "taste_eval_sheet.jpg").exists() and (ev / "taste_style_sheet.jpg").exists()
-    assert len(list((ev / "bench").iterdir())) == 4 and len(list((ev / "style").iterdir())) == 3  # base + 3, v5 + 2
-    rendered = {p: p.stat().st_mtime_ns for p in ev.rglob("*.png")}
-    assert len(rendered) == 4 * 16 + 3 * 29
-    eval_taste.run(ecfg, tmp_path, None)  # everything is on disk: nothing is rendered again
-    assert {p: p.stat().st_mtime_ns for p in ev.rglob("*.png")} == rendered
+    ev, styled = tmp_path / "eval", tmp_path / "taste_eval"
+    assert (ev / "taste_eval_sheet.jpg").exists() and (styled / "taste_style_sheet.jpg").exists()
+    assert len(list((ev / "bench").iterdir())) == 4 and len(list((styled / "style").iterdir())) == 3  # base + 3, v5 + 2
+    assert not (ev / "style").exists() and not (ev / "taste_style_sheet.jpg").exists()
+    pngs = lambda: {p: p.stat().st_mtime_ns for d in (ev, styled) for p in d.rglob("*.png")}  # noqa: E731
+    rendered = pngs()
+    assert len(rendered) == 4 * 16 + 3 * 32
+    pushes: list[tuple[str | None, str, str]] = []
+    monkeypatch.setattr(eval_taste, "push", lambda repo, folder, patterns, message, path_in_repo="", required=False:
+                        pushes.extend((repo, path_in_repo, p) for p in patterns))
+    eval_taste.run(ecfg, tmp_path, ecfg.repo)  # everything is on disk: nothing is rendered again
+    assert pngs() == rendered
+    public = {p for repo, _, p in pushes if repo == ecfg.repo}
+    assert public and not any("style" in p for p in public)  # nothing that shows a ref reaches the public repo
+    assert {(repo, prefix) for repo, prefix, p in pushes if "style" in p} == {(ecfg.refs_repo, "taste_eval")}
     with pytest.raises(FileNotFoundError):
         eval_taste.run(dc.replace(ecfg, dpo_best=150), tmp_path, None)
