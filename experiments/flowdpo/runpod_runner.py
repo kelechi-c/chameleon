@@ -233,9 +233,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--budget", type=float, default=PodConfig.budget)
     ap.add_argument("--cloud", choices=("COMMUNITY", "SECURE", "ALL"), default=PodConfig.cloud)
     ap.add_argument("--max-price", type=float, default=PodConfig.max_price)
+    ap.add_argument("--tail", type=int, default=PodConfig.tail_s, help="seconds kept after the render deadline")
     ap.add_argument("--gpu", action="append", help="gpu type id, repeatable (default: A6000, L40S, A100 PCIe)")
     args = ap.parse_args(argv)
-    cfg = PodConfig(budget=args.budget, cloud=args.cloud, max_price=args.max_price,
+    cfg = PodConfig(budget=args.budget, cloud=args.cloud, max_price=args.max_price, tail_s=args.tail,
                     gpus=tuple(args.gpu or PodConfig.gpus))
     {"up": lambda: up(cfg), "watch": watch, "down": down}[args.step]()
 
