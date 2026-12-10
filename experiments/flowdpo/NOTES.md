@@ -96,3 +96,24 @@
 ### 2026-12-10 — M2 launch problems
 - No Community A100 80GB (PCIe or SXM) could be provisioned and Secure PCIe had no stock; Secure SXM ($2.19/h) does not fit the $3 cap for the full run. The user chose an A40 48GB.
 - First A40 pod (3.5 min, about $0.03): `scp -r` of the v5 base-render folder ended with `scp: Connection closed` and the runner removed the pod. M1 only copied single files. Fix: `mkdir` plus a plain multi-file `scp`, with three tries.
+
+### 2026-12-10 — M2 final: metrics and visual verdict (claude-sonnet-5-5/claude-code/b82d1e68)
+- Run: A40 48 GB, stopped at step 292 of 300 under the cost cap (284 min, about $2.79). Checkpoints 100 / 200 / 292; `m2_s100` was picked. Numbers from `out/m2/eval_summary.json`; judged against the v5 step 800 release (`v5_s800`).
+
+`locked12` (n = 12 per arm; higher is better except dino):
+
+| arm | OneIG | CSD | DINO leak (lower = better) | CLIP-T |
+|---|---|---|---|---|
+| v5_s800 | 0.5649 | 0.5710 | 0.1057 | 0.2459 |
+| m2_s100 | **0.6762** | **0.5834** | 0.1066 | 0.2610 |
+| m2_s200 | 0.6821 | 0.5286 | 0.1138 | 0.2648 |
+| m2_s292 | 0.6861 | 0.5163 | 0.1113 | 0.2644 |
+
+- `m2_s100` raises OneIG, CSD and CLIP-T with leakage unchanged. Later checkpoints keep OneIG and CLIP-T but lose CSD (about -0.05 to -0.07 against v5).
+- Face margin on the handpicked faces (+ = reads as drawn): `m2_s100` -0.0221, `m2_s200` -0.0126, `m2_s292` -0.0124 (n = 17 each). The v5 row has n = 1, so there is no v5 comparison for faces. The other handpicked and h03 rows have no v5 numbers either.
+- h03 dino leak rises with training: 0.355 (s100), 0.449 (s200), 0.435 (s292); n = 2.
+- **Visual verdict (v5 vs m2_s100 / s200 side by side):**
+  - Graphic and illustrated scenes (`s17` still life, `h11` river, `h13` car) are clearly sharper, more saturated and more faithful to the prompt: v5's smeared kettle and misshapen car become solid objects.
+  - Quirky stylized portraits are worse. On `h03` (all three woman prompts) the broken, uneven line work and odd faces of v5 turn into smooth, symmetrical, conventionally pretty faces with clean outlines, further from the angular distortion of the reference. s200 is smoother still. `h05` shows the same pull on the face, with a crisper and more regular mosaic around it.
+  - So flow-DPO on these pairs bought polish partly by erasing idiosyncratic anatomy, which is part of a style.
+- **Next:** `experiments/tastedpo/` asks whether that over-polish comes from the preference loss: plain flow-matching SFT on curated winners against flow-DPO checkpoints from step 25 to 150.

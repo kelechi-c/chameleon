@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# the whole sft vs dpo ablation on one gpu vm (h100 or h200), from anywhere:
+#   HF_TOKEN=... bash experiments/tastedpo/pod.sh
+# every stage resumes from the public hf repo, so after a preemption run the same command again.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/../.."
+[ -n "${HF_TOKEN:-}" ] || HF_TOKEN="$(cat "$HOME/.hf_token")"
+export HF_TOKEN
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+if [ ! -f .venv-taste/ready ]; then
+  python3 -m venv .venv-taste || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-venv && python3 -m venv .venv-taste; }
+  .venv-taste/bin/pip install -q "torch==2.9.1" "torchvision==0.24.1" "transformers==5.19.0" \
+    "diffusers @ https://github.com/huggingface/diffusers/archive/85c9fa4caee33d1c5b473395784471d2d7957c1b.zip" \
+    "huggingface_hub[hf_xet]>=1.5,<2" accelerate safetensors sentencepiece protobuf pillow numpy open_clip_torch \
+    "opencv-python-headless>=4.10,<5"
+  touch .venv-taste/ready
+fi
+. .venv-taste/bin/activate
+export PYTHONPATH=src:. PYTHONUNBUFFERED=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export HF_XET_HIGH_PERFORMANCE=1 HF_HUB_DISABLE_PROGRESS_BARS=1
+python -c 'import sys, torch; from diffusers import AutoencoderKLQwenImage21; sys.exit(not torch.cuda.is_available())'
+mkdir -p experiments/tastedpo/out
+log="experiments/tastedpo/out/pod_$(date -u +%Y%m%dT%H%M%SZ).log"  # one per attempt, none overwritten on the hub
+trap 'hf upload tensorkelechi/chameleon-taste-dpo "$log" "runs/logs/${log##*/}" --repo-type dataset >/dev/null || true' EXIT
+{
+  echo "start $(date -u +%FT%TZ) commit $(git rev-parse --short HEAD)"
+  python -m experiments.tastedpo.caption
+  python -m experiments.tastedpo.train_taste_sft --compile  # a: the winners alone, saves at 100 200 300 400
+  python -m experiments.tastedpo.build_losers --compile
+  python -m experiments.tastedpo.train_taste_dpo --compile  # b: saves at 25 50 75 100 150
+  python -m experiments.tastedpo.eval_taste
+  echo "done $(date -u +%FT%TZ)"
+} 2>&1 | tee -a "$log"

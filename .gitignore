@@ -15,7 +15,7 @@
 /tests/*
 !/tests/test_v5_*.py
 !/tests/v5_fakes.py
-# experiments: only the code and notes of flowdpo, never its outputs
+# experiments: only the code and notes of flowdpo and tastedpo, never their outputs
 !/experiments/
 /experiments/*
 !/experiments/flowdpo/
@@ -26,6 +26,15 @@
 !/experiments/flowdpo/**/*.md
 !/experiments/flowdpo/.gitignore
 /experiments/flowdpo/out/
+# taste-dpo: code and notes only
+!/experiments/tastedpo/
+/experiments/tastedpo/**
+!/experiments/tastedpo/**/
+!/experiments/tastedpo/**/*.py
+!/experiments/tastedpo/**/*.sh
+!/experiments/tastedpo/**/*.md
+!/experiments/tastedpo/.gitignore
+/experiments/tastedpo/out/
 
 # never commit these, even inside the tracked folders
 __pycache__/
