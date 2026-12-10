@@ -6,7 +6,7 @@ rank-16 lora on the same linears is the policy delta, and both are run on the sa
 reads only the curated pairs (m1_curated.jsonl, every row keep == true) unless --allow-unfiltered is given.
 
 writes config.json, train_history.json and, every `save_every` steps, delta_r16_step{N}.safetensors and
-merged_r48_step{N}.safetensors (v5 + delta in one adapter that chameleon.v5.model.load_adapter reads). needs one 80 gb gpu.
+merged_r48_step{N}.safetensors (v5 + delta in one adapter that chameleon.v5.model.load_adapter reads). needs one 48 gb gpu with checkpointing.
 a relaunch resumes from --out/ckpt. the unix time in RENDER_DEADLINE_FILE saves the current step and stops early.
 """
 from __future__ import annotations
@@ -44,6 +44,7 @@ PUSH_PATTERNS: tuple[str, ...] = ("config.json", "train_history.json", "delta_r1
                                   "merged_r48_step*.safetensors")  # never the optimizer state
 PEAK_MAX_GIB: float = 75.0  # preflight fails above this
 CKPT_OFF_GIB: float = 73.0  # checkpointing stays off only below this
+SMALL_GPU_GIB: float = 70.0  # below this the no-checkpoint attempt is skipped
 
 
 @dc.dataclass(frozen=True)
@@ -262,9 +263,19 @@ def reset_memory() -> None:
         torch.cuda.reset_peak_memory_stats()
 
 
+def gpu_gib() -> float:
+    """Memory of the gpu (0 on cpu)."""
+    return torch.cuda.get_device_properties(0).total_memory / 2**30 if qm.DEV == "cuda" else 0.0
+
+
 def choose_checkpointing(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, items: list[Item],
                          cfg: DpoTrainConfig) -> DpoTrainConfig:
     """Run the preflight without checkpointing on the largest bucket and keep it off if it fits; else checkpoint."""
+    if 0 < gpu_gib() < SMALL_GPU_GIB:
+        safe = dc.replace(cfg, grad_checkpoint=True)
+        preflight(core, enc, proc, mods, items, safe)
+        reset_memory()
+        return safe
     fast = dc.replace(cfg, grad_checkpoint=False)
     try:
         if preflight(core, enc, proc, mods, items, fast) < CKPT_OFF_GIB:

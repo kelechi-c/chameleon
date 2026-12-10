@@ -4,7 +4,8 @@
     python3 -m experiments.flowdpo.runpod_runner watch   # follow the log, remove the pod when done, failed or late
     python3 -m experiments.flowdpo.runpod_runner extend --budget 1.2   # more time for the running pod
     python3 -m experiments.flowdpo.runpod_runner down    # remove the pod now
-    python3 -m experiments.flowdpo.runpod_runner up --milestone m2 --budget 2.8 --max-price 1.39 --tail 1500
+    python3 -m experiments.flowdpo.runpod_runner up --milestone m2 --cloud SECURE --gpu "NVIDIA A40" \
+        --max-price 0.62 --budget 2.9 --tail 3300
 
 run from the repo root with -m (select.py in this folder would shadow the stdlib otherwise).
 the pod clones the public repo at a pushed commit. the hf token is copied over ssh as a file, never as pod env.

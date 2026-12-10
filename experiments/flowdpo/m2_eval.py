@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses as dc
+import gc
 import json
 import os
 import pathlib as pl
@@ -85,6 +86,14 @@ def render(m: infer.Models, lora: pl.Path, rows: list[dict], refs: dict[str, Ima
     return ims, made
 
 
+def unload(judges: tp.Any) -> None:
+    """Drop the judge weights so the next arm renders with the gpu to itself; they reload from the local cache."""
+    getattr(judges, "_m", {}).clear()
+    if qm.DEV == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
 def measure(judges: tp.Any, faces: tp.Callable, face_ref: evaluate.FaceRef, rows: list[dict],
             refs: dict[str, Image.Image], ims: dict[str, Image.Image]) -> dict:
     """Judge means per group and the face metric; a partial handpicked group is named for what it holds."""
@@ -92,6 +101,7 @@ def measure(judges: tp.Any, faces: tp.Callable, face_ref: evaluate.FaceRef, rows
     records = evaluate.score(judges, rows, refs, [ims[r["name"]] for r in rows])
     face_records = evaluate.face_metric(judges, faces, face_ref, evaluate.person_rows(rows), ims)
     means = evaluate.summaries(records)
+    unload(judges)
     if "handpicked" in means and means["handpicked"]["n"] < 56:
         means["handpicked_woman"] = means.pop("handpicked")
     return dict(means=means, face=evaluate.face_summary(face_records), records=records, face_records=face_records)
@@ -139,6 +149,7 @@ def run(m: infer.Models, judges: tp.Any, faces: tp.Callable, arms: dict[str, pl.
         boxes[key] = found[0] if found else None
     say(f"base renders: {reused} reused, {len(base) - reused} rendered")
     face_ref = evaluate.FaceRef(base, boxes, judges.text(list(FACE_PHOTO)), judges.text(list(FACE_DRAWN)))
+    unload(judges)
 
     summary: dict[str, tp.Any] = dict(arms={})
     ims: dict[str, dict] = {}
