@@ -58,3 +58,71 @@
 - Spot estimate from the billing calculator: $2.45 per hour (compute only). Run time is a guess of 2-3 h.
 - Tested with stubbed `nebius` / `ssh` only (create, failed run, preemption); flag names checked against CLI 0.12.315. The first real create is the first real test.
 - The laptop must stay awake; if the script is interrupted the VM keeps running and billing (it prints the stop command).
+
+### 2026-12-10 — SFT vs DPO run and eval (owner claude-sonnet-5-5/claude-code/31a88565, T3 sub-agent)
+
+**Run.** Two preemptible serverless jobs on `kelechi2`, `gpu-h100-sxm 1gpu-16vcpu-200gb` ($2.37/h spot against $2.45
+for the H200 at launch), `nebius_job.sh`. Both ended `COMPLETED`, no preemption; 0 instances and 0 disks afterwards.
+
+| job | commit | what | create → finish (UTC) |
+|---|---|---|---|
+| `aijob-e00qgsr3va1n5byv2y` | `4f78564` | all five stages | 20:42 → 22:01 (78 min) |
+| `aijob-e00f9jp23kd452xh3r` | `2ae96fa` | `EVAL_ONLY=1`, v5 + SFT 100 column | about 22:08 → 22:22 (14 min) |
+
+About $3.6 of compute at the spot rate (an estimate, not a bill). Stage times of job 1: setup 4 min, captions 6 min,
+SFT 20 min (400 steps, micro_bs 2, checkpointing off, 46.7 GiB, 2.4 s/step), losers 18 min (399 of 403 pairs kept),
+DPO 18 min (100 steps, checkpointing on after an OOM in preflight, 19.4 GiB, 8.1 s/step), eval 13 min.
+
+**Training.**
+
+| | SFT 1–100 | SFT 301–400 | DPO 1–25 | DPO 76–100 |
+|---|---|---|---|---|
+| mean loss | 0.2438 | 0.2332 | 0.705 | 0.630 |
+| dpo_acc | | | 0.46 | 1.00 |
+| gap_w / gap_l | | | -0.00002 / 0.00000 | -0.00134 / +0.00028 |
+
+Size of the weight change, `||BA||_F` over the 226 modules: SFT 100 4.05, SFT 200 5.62, SFT 400 6.26, DPO 25 0.18,
+DPO 100 0.64.
+
+**Benchmark** (16 prompts, alpha 1.0, one seed; means over the column).
+
+| column | color | contrast | sharpness | siglip prompt |
+|---|---|---|---|---|
+| base | 30.6 | 52.7 | 948 | 0.169 |
+| sft 100 | 39.2 | 48.2 | 586 | 0.153 |
+| sft 200 | 46.3 | 45.5 | 1476 | 0.116 |
+| sft 300 | 52.2 | 47.0 | 1198 | 0.124 |
+| sft 400 | 53.8 | 47.6 | 1275 | 0.111 |
+| dpo 25 | 30.8 | 52.8 | 950 | 0.169 |
+| dpo 50 | 31.0 | 52.8 | 952 | 0.170 |
+| dpo 75 | 31.3 | 52.8 | 956 | 0.169 |
+| dpo 100 | 31.6 | 52.8 | 959 | 0.169 |
+
+**Style composition** (13 refs + h05_old, 32 renders, taste at alpha 0.6 under v5; private sheet).
+
+| column | color | siglip prompt | siglip ref |
+|---|---|---|---|
+| v5 alone | 71.2 | 0.152 | 0.695 |
+| v5 + sft 100 | 74.5 | 0.138 | 0.698 |
+| v5 + sft 200 | 75.4 | 0.131 | 0.698 |
+| v5 + dpo 50 | 71.3 | 0.152 | 0.694 |
+
+**Read (by eye, no blind rating).**
+- DPO did nothing visible at any step, alone or under v5. It moved the weights 6x less than SFT 100 and 10x less than
+  SFT 400: lr 1.5e-5 for 100 steps against 1e-4 for 400 (sum of lr about 25x smaller). This says nothing about flow-dpo
+  as a loss; this setting was too small to test it.
+- SFT 100 shifts toward muted painterly renders and mostly keeps the content, but already turns the library staircase
+  into another scene and restyles the two graphic prompts.
+- SFT 200–400 is a strong painterly / collage style that breaks content: the heron nearly vanishes, the pears become a
+  collage with garbled lettering, a portrait becomes a magazine cover, the NIGHT lettering is lost.
+- Under v5 both SFT checkpoints damage content (the k37b horse, the k354 face, h03 lettering at 200) and do not move
+  the ref similarity. Neither arm fixes the h05 face. **Do not stack either one on v5 as it stands.**
+- The siglip prompt score also penalises style (winners 0.150, base losers 0.186), so its drop overstates content loss.
+
+**Not done / next.** Cheap probes, eval only: DPO 100 at alpha 4–6 (its delta is about 1/6 of SFT 100) to see what it
+learned before retraining; SFT 100 at alpha 0.25–0.4 under v5. A fair DPO retrain needs more lr x steps.
+
+**Outputs.** `out/eval/` (ignored by git): `taste_pairs_grid.jpg`, `sft_grid.jpg`, `dpo_grid.jpg`,
+`style_compose_grid.jpg` (+ `_sft200`), `eval_summary.json`, `sft_history.json`, `dpo_history.json`. Hub:
+`tensorkelechi/chameleon-taste-dpo` (`runs/`, `losers/`, `eval/`), private `tensorkelechi/chameleon-private-eval`
+(`taste_eval/`). Left in `kelechi2`: MysteryBox secret `tastedpo-hf` (holds the HF token) and the default network.
