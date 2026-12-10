@@ -38,6 +38,7 @@ class PodConfig:
 
     gpus: tuple[str, ...] = ("NVIDIA RTX A6000", "NVIDIA L40S", "NVIDIA A100 80GB PCIe")
     cloud: str = "COMMUNITY"
+    max_price: float = 1.19  # a pod offered above this is removed at once
     cuda: tuple[str, ...] = ("12.8", "12.9", "13.0", "13.1", "13.2")
     image: str = "runpod/pytorch:1.0.3-cu1281-torch291-ubuntu2404"
     repo: str = "https://github.com/kelechi-c/chameleon.git"
@@ -109,9 +110,11 @@ def create(cfg: PodConfig) -> tuple[str, str, float]:
         except RuntimeError as e:
             print(f"{gpu}: not provisioned: {e}")
             continue
-        if got:
+        if got and float(got["costPerHr"]) <= cfg.max_price:
             return got["id"], gpu, float(got["costPerHr"])
-        print(f"{gpu}: not provisioned")
+        if got:
+            remove(got["id"])
+        print(f"{gpu}: not provisioned" + (f" below ${cfg.max_price}/h (offered ${got['costPerHr']})" if got else ""))
     raise RuntimeError("no gpu type could be provisioned")
 
 
@@ -224,10 +227,12 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("step", choices=("up", "watch", "down"))
     ap.add_argument("--budget", type=float, default=PodConfig.budget)
-    ap.add_argument("--cloud", choices=("COMMUNITY", "SECURE"), default=PodConfig.cloud)
+    ap.add_argument("--cloud", choices=("COMMUNITY", "SECURE", "ALL"), default=PodConfig.cloud)
+    ap.add_argument("--max-price", type=float, default=PodConfig.max_price)
     ap.add_argument("--gpu", action="append", help="gpu type id, repeatable (default: A6000, L40S, A100 PCIe)")
     args = ap.parse_args(argv)
-    cfg = PodConfig(budget=args.budget, cloud=args.cloud, gpus=tuple(args.gpu or PodConfig.gpus))
+    cfg = PodConfig(budget=args.budget, cloud=args.cloud, max_price=args.max_price,
+                    gpus=tuple(args.gpu or PodConfig.gpus))
     {"up": lambda: up(cfg), "watch": watch, "down": down}[args.step]()
 
 
