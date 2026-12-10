@@ -44,7 +44,7 @@ class PodConfig:
     repo: str = "https://github.com/kelechi-c/chameleon.git"
     disk_gb: int = 150
     budget: float = 0.80  # dollars for the whole pod life
-    tail_s: int = 900  # kept after the render deadline for scoring, curation and upload
+    tail_s: int = 780  # kept after the render deadline for scoring, curation and upload
     name: str = "chameleon-flowdpo-m1"
 
 

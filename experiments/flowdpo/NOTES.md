@@ -62,3 +62,4 @@
 
 ### 2026-12-10 — M1 RunPod: REST API unreachable
 - `rest.runpod.io` returned NXDOMAIN from local, Cloudflare and Google resolvers, so `runpodctl pod create/list/delete` fail (`runpodctl get pod` and `user` still work). Broke: pod creation. Fix: `runpod_runner.py` calls the GraphQL API (`api.runpod.io/graphql`) directly.
+- First M1 pod (community L40S, 3 min, about $0.03) failed at `pip`: the RunPod `ubuntu2404` image's system Python refuses installs (PEP 668). Fix: `runpod_m1.sh` installs into a `--system-site-packages` venv and checks every import before the build. The same package list and `build_pairs` import resolve on a local Python 3.12 venv.

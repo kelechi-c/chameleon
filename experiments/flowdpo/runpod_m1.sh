@@ -13,11 +13,18 @@ else echo "self-removal: unavailable, the local watchdog has to remove the pod";
 
 fail() { echo "failed: $1"; touch /root/FAILED; exit 1; }
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || fail "no gpu"
-python -c 'import torch, sys; print("torch", torch.__version__); sys.exit(not torch.cuda.is_available())' || fail "no cuda"
-pip install -q --root-user-action=ignore "transformers==5.19.0" \
+# the image's python refuses system installs (pep 668): a venv on top of it keeps the preinstalled torch
+if python -m venv --system-site-packages /root/venv; then . /root/venv/bin/activate
+else export PIP_BREAK_SYSTEM_PACKAGES=1; fi
+python -m pip install -q --root-user-action=ignore "torch==2.9.1" "torchvision==0.24.1" "transformers==5.19.0" \
   "diffusers @ https://github.com/huggingface/diffusers/archive/85c9fa4caee33d1c5b473395784471d2d7957c1b.zip" \
   "huggingface_hub[hf_xet]>=1.5,<2" accelerate safetensors sentencepiece protobuf pillow numpy open_clip_torch \
   "opencv-python-headless>=4.10,<5" || fail "pip"
+PYTHONPATH=src:. python -c 'import sys, torch, open_clip, cv2, torchvision
+from diffusers import AutoencoderKLQwenImage21
+from transformers import Qwen3VLForConditionalGeneration
+import experiments.flowdpo.build_pairs
+print("torch", torch.__version__); sys.exit(not torch.cuda.is_available())' || fail "imports or cuda"
 
 export HF_HOME=/root/hf HF_TOKEN_PATH=/root/.hf_token HF_XET_HIGH_PERFORMANCE=1 PYTHONUNBUFFERED=1
 export PYTHONPATH=src:. PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True HF_HUB_DISABLE_PROGRESS_BARS=1
