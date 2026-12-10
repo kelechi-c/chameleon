@@ -15,6 +15,17 @@
 /tests/*
 !/tests/test_v5_*.py
 !/tests/v5_fakes.py
+# experiments: only the code and notes of flowdpo, never its outputs
+!/experiments/
+/experiments/*
+!/experiments/flowdpo/
+/experiments/flowdpo/**
+!/experiments/flowdpo/**/
+!/experiments/flowdpo/**/*.py
+!/experiments/flowdpo/**/*.sh
+!/experiments/flowdpo/**/*.md
+!/experiments/flowdpo/.gitignore
+/experiments/flowdpo/out/
 
 # never commit these, even inside the tracked folders
 __pycache__/
