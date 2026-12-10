@@ -45,7 +45,7 @@ def panel(ax: plt.Axes, old: dict, new: dict, key: str, title: str) -> None:
             ax.scatter(m["dino_leakage"], m[key], s=90, marker=marker, zorder=3,
                        facecolor=PAPER if hollow else color, edgecolor=PEER if hollow else color, linewidth=1.8)
     m2 = [m for label, m in new.items() if label.startswith("m2")]
-    path = [new["v5 800 (rerun)"], *m2]
+    path = [old["v5 step 800"], *m2]
     ax.plot([m["dino_leakage"] for m in path], [m[key] for m in path], color=HERO, lw=1.2, alpha=0.5, zorder=2)
     # labels are nudged apart vertically where points sit close together
     ymin, ymax = ax.get_ylim()

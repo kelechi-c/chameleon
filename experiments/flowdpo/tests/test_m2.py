@@ -198,10 +198,11 @@ def test_eval_runs_end_to_end_with_fake_models(tmp_path: pl.Path, monkeypatch: p
     assert summary["best"] == "m2_s100"
     full = summary["arms"]["m2_s100"]["means"]
     assert full["locked12"]["n"] == 12 and full["handpicked"]["n"] == 56 and full["h03"]["n"] == 2
-    assert summary["arms"]["v5_s800"]["face"]["n"] == 12 + 14 + 2
+    assert summary["arms"]["m2_s100"]["face"]["n"] == 12 + 14 + 2
+    assert summary["arms"]["v5_s800"]["means"]["locked12"]["n"] == 12 and summary["published_v5"]["face"]["n"] == 17
     assert not any(isinstance(m, model.LoraLinear) for m in dit.modules())
     assert len(list((out / "renders/m2_s100").glob("*.png"))) == 70
-    assert len(calls) == 14 + 2 * 28 + 2 * 42  # one base face reused, then both arms, then their remaining prompts
+    assert len(calls) == 14 + 28 + 42 + 12  # base faces (one reused), the checkpoint, its other prompts, v5 locked12
 
 
 def test_real_stored_base_renders_cover_the_face_prompts() -> None:

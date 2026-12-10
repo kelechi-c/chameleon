@@ -2,8 +2,9 @@
 
     PYTHONPATH=src python -m experiments.flowdpo.m2_eval --run <train out> --out <dir> --base-renders <v5 eval/base>
 
-every arm renders locked12 and all prompts that hold a face (28 renders); v5 and the best checkpoint then render the rest
-of handpicked. the plain-base face renders of the v5 release eval are reused so the face metric has the same anchor.
+every checkpoint renders locked12 and all prompts that hold a face (28 renders), the best one then the rest of
+handpicked, and v5 last re-renders only locked12 as a same-gpu control: v5's full numbers are the published ones. the
+plain-base face renders of the v5 release eval are reused so the face metric has the same anchor.
 writes config.json, eval_summary.json, refs/ and renders/<arm>/.
 """
 from __future__ import annotations
@@ -31,6 +32,11 @@ from experiments.flowdpo.config import BuildConfig
 ANCHOR: str = "v5_s800"
 LEAK_SLACK: float = 0.005  # a checkpoint may leak this much more than v5 and still be picked
 CLIP_SLACK: float = 0.01
+PUBLISHED_V5: dict = dict(  # v5 step 800 release eval (h100), same base renders, seeds and settings
+    locked12=dict(oneig=0.5374, csd=0.5474, dino_leakage=0.0972, clip_t=0.2405, n=12),
+    handpicked=dict(oneig=0.6601, csd=0.5829, dino_leakage=0.1426, clip_t=0.2144, n=56),
+    h03=dict(oneig=0.3428, csd=0.6968, dino_leakage=0.4231, clip_t=0.2133, n=2),
+    face=dict(face_dino=0.4154, face_margin=-0.0268, base_margin=0.0262, face_kept=0.8235, n=17))
 MERGED: re.Pattern = re.compile(r"merged_r48_step(\d+)\.safetensors")
 
 
@@ -126,7 +132,7 @@ def push(repo: str | None, folder: str, out: pl.Path, message: str, wait: bool =
 def run(m: infer.Models, judges: tp.Any, faces: tp.Callable, arms: dict[str, pl.Path], base_dir: pl.Path | None,
         out: pl.Path, repo: str | None = None, folder: str = "runs/m2/eval",
         cfg: infer.Settings = infer.Settings()) -> dict:
-    """Face renders and locked12 of every arm, then the rest of handpicked for v5 and the best checkpoint."""
+    """Face renders and locked12 of every checkpoint, the rest of handpicked for the best, then locked12 of v5."""
     cases = benchmark.locked_cases()
     held = benchmark.handpicked_refs()
     refs = benchmark.locked_refs(cases) | held
@@ -151,24 +157,32 @@ def run(m: infer.Models, judges: tp.Any, faces: tp.Callable, arms: dict[str, pl.
     face_ref = evaluate.FaceRef(base, boxes, judges.text(list(FACE_PHOTO)), judges.text(list(FACE_DRAWN)))
     unload(judges)
 
-    summary: dict[str, tp.Any] = dict(arms={})
+    summary: dict[str, tp.Any] = dict(arms={}, published_v5=PUBLISHED_V5)
     ims: dict[str, dict] = {}
     made: dict[str, list[dict]] = {}
     for arm, lora in arms.items():
+        if arm == ANCHOR:
+            continue
         ims[arm], made[arm] = render(m, lora, first, refs, out / "renders" / arm, cfg)
         summary["arms"][arm] = measure(judges, faces, face_ref, made[arm], refs, ims[arm])
         say(f"{arm} {summary['arms'][arm]['means']} face {summary['arms'][arm]['face']}")
         write_json(out / "eval_summary.json", summary)
         push(repo, folder, out, arm)
-    summary["best"] = pick_best({a: s["means"]["locked12"] for a, s in summary["arms"].items()})
-    say(f"best checkpoint: {summary['best']}")
-    for arm in (ANCHOR, summary["best"]):
-        more, more_rows = render(m, arms[arm], rest, refs, out / "renders" / arm, cfg)
-        ims[arm] |= more
-        summary["arms"][arm] = measure(judges, faces, face_ref, made[arm] + more_rows, refs, ims[arm])
-        say(f"{arm} full {summary['arms'][arm]['means']}")
-        write_json(out / "eval_summary.json", summary)
-        push(repo, folder, out, f"{arm} full", wait=arm == summary["best"])
+    best = pick_best({ANCHOR: PUBLISHED_V5["locked12"]} | {a: s["means"]["locked12"] for a, s in summary["arms"].items()})
+    summary["best"] = best
+    say(f"best checkpoint: {best}")
+    more, more_rows = render(m, arms[best], rest, refs, out / "renders" / best, cfg)
+    ims[best] |= more
+    summary["arms"][best] = measure(judges, faces, face_ref, made[best] + more_rows, refs, ims[best])
+    say(f"{best} full {summary['arms'][best]['means']}")
+    write_json(out / "eval_summary.json", summary)
+    push(repo, folder, out, f"{best} full")
+    locked = [r for r in first if r["group"] == "locked12"]
+    anchor_ims, anchor_rows = render(m, arms[ANCHOR], locked, refs, out / "renders" / ANCHOR, cfg)
+    summary["arms"][ANCHOR] = measure(judges, faces, face_ref, anchor_rows, refs, anchor_ims)
+    say(f"{ANCHOR} {summary['arms'][ANCHOR]['means']}")
+    write_json(out / "eval_summary.json", summary)
+    push(repo, folder, out, ANCHOR, wait=True)
     return summary
 
 

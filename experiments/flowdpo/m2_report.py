@@ -17,6 +17,7 @@ from experiments.flowdpo.config import DATA_REPO
 
 RUN: str = "runs/m2"
 ANCHOR: str = "v5_s800"
+STORED_V5: pl.Path = pl.Path(__file__).resolve().parents[2] / "runs/qwen_v5/eval/v5_s800"
 H03: tuple[tuple[str, str], ...] = (("close-up", "h03close_closeup"), ("medium shot", "h03close_medium"),
                                     ("woman prompt", "h03_woman"))
 
@@ -43,15 +44,22 @@ def pull(out: pl.Path, repo: str) -> pl.Path:
     return mirror / "eval"
 
 
+def v5_render(ev: pl.Path, name: str) -> pl.Path:
+    """The run's own v5 render, else the one stored by the v5 release eval."""
+    here = ev / "renders" / ANCHOR / f"{name}.png"
+    return here if here.exists() else STORED_V5 / f"{name}.png"
+
+
 def sheets(ev: pl.Path, best: str, out: pl.Path) -> list[pl.Path]:
     """locked12 and handpicked (v5 s800 beside the picked checkpoint) and h03 across every checkpoint."""
     ref = lambda s: load(ev / "refs" / f"{s}.png")  # noqa: E731
-    shot = lambda arm, name: load(ev / "renders" / arm / f"{name}.png")  # noqa: E731
+    shot = lambda arm, name: load(v5_render(ev, name) if arm == ANCHOR else ev / "renders" / arm / f"{name}.png")  # noqa: E731
     tag = "m2 " + best.split("_s")[1]
     styles = [c.style for c in benchmark.locked_cases()]
     hand = [f"h{n:02d}" for n in range(1, 15)]
     keys = [k for k, _ in benchmark.HP_PROMPTS]
-    arms = sorted((p.name for p in (ev / "renders").iterdir()), key=lambda a: (a != ANCHOR, int(a.split("_s")[1])))
+    arms = [ANCHOR, *sorted((p.name for p in (ev / "renders").iterdir() if p.name != ANCHOR),
+                            key=lambda a: int(a.split("_s")[1]))]
     made = {
         "locked12_v5_vs_m2.jpg": sheet([(s, [ref(s), shot(ANCHOR, s), shot(best, s)]) for s in styles],
                                        ["reference", "v5 step 800", tag]),
@@ -70,9 +78,10 @@ def sheets(ev: pl.Path, best: str, out: pl.Path) -> list[pl.Path]:
 def table(summary: dict) -> str:
     """Markdown rows of the locked12 benchmark."""
     head = "| arm | OneIG | CSD | DINO leak | CLIP-T | face dino | face margin |\n|---|---:|---:|---:|---:|---:|---:|"
+    arms = [("v5_s800 (published)", summary["published_v5"]["locked12"], summary["published_v5"]["face"])]
+    arms += [(a, s["means"]["locked12"], s["face"]) for a, s in summary["arms"].items()]
     rows = [f"| {a} | {m['oneig']:.3f} | {m['csd']:.3f} | {m['dino_leakage']:.3f} | {m['clip_t']:.3f} "
-            f"| {f['face_dino']:.3f} | {f['face_margin']:.4f} |"
-            for a, s in summary["arms"].items() for m, f in [(s["means"]["locked12"], s["face"])]]
+            f"| {f['face_dino']:.3f} (n={f['n']}) | {f['face_margin']:.4f} |" for a, m, f in arms]
     return "\n".join([head, *rows])
 
 
