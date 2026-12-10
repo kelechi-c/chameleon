@@ -1,9 +1,10 @@
-"""Build the m1 set on one runpod community gpu: create, ship the inputs, start runpod_m1.sh, watch, remove.
+"""Run one milestone (m1 or m2) on one runpod gpu: create, ship the inputs, start runpod_<milestone>.sh, watch, remove.
 
     python3 -m experiments.flowdpo.runpod_runner up      # create the pod and start the job
     python3 -m experiments.flowdpo.runpod_runner watch   # follow the log, remove the pod when done, failed or late
     python3 -m experiments.flowdpo.runpod_runner extend --budget 1.2   # more time for the running pod
     python3 -m experiments.flowdpo.runpod_runner down    # remove the pod now
+    python3 -m experiments.flowdpo.runpod_runner up --milestone m2 --budget 2.8 --max-price 1.39 --tail 1500
 
 run from the repo root with -m (select.py in this folder would shadow the stdlib otherwise).
 the pod clones the public repo at a pushed commit. the hf token is copied over ssh as a file, never as pod env.
@@ -29,8 +30,17 @@ TOKEN = pl.Path.home() / ".cache/huggingface/token"
 KEY = pl.Path.home() / ".runpod/ssh/runpodctl-ssh-key"
 RUNPOD_CONFIG = pl.Path.home() / ".runpod/config.toml"
 API = "https://api.runpod.io/graphql"
-INPUTS: tuple[str, ...] = ("runs/qwen_v5/dataset/manifest.json", "runs/qwen_v5/dataset/captions.json",
-                           "runs/qwen_v5/gates.json")
+INPUTS: dict[str, tuple[tuple[str, str], ...]] = {  # milestone -> (path under the repo, path on the pod)
+    "m1": tuple((n, f"/root/chameleon/{n}") for n in ("runs/qwen_v5/dataset/manifest.json",
+                                                      "runs/qwen_v5/dataset/captions.json", "runs/qwen_v5/gates.json")),
+    "m2": (("runs/qwen_v5/eval/base", "/root/base"),),  # plain-base face renders of the v5 eval
+}
+
+
+def use_milestone(milestone: str) -> None:
+    """Point the pod state and log at the milestone's output folder."""
+    global STATE, LOG
+    STATE, LOG = HERE / f"out/{milestone}/pod.json", HERE / f"out/{milestone}/run.log"
 
 
 @dc.dataclass(frozen=True)
@@ -46,7 +56,12 @@ class PodConfig:
     disk_gb: int = 150
     budget: float = 0.80  # dollars for the whole pod life
     tail_s: int = 780  # kept after the render deadline for scoring, curation and upload
-    name: str = "chameleon-flowdpo-m1"
+    milestone: str = "m1"
+
+    @property
+    def name(self) -> str:
+        """Pod name."""
+        return f"chameleon-flowdpo-{self.milestone}"
 
 
 def run(cmd: list[str], timeout: float = 600, check: bool = True) -> subprocess.CompletedProcess:
@@ -146,7 +161,7 @@ def ssh(ip: str, port: str, command: str) -> list[str]:
 
 def scp(ip: str, port: str, src: pl.Path, dst: str) -> None:
     """Copy one file to the pod."""
-    run(["scp", *OPTS, "-P", port, str(src), f"root@{ip}:{dst}"])
+    run(["scp", *OPTS, *(["-r"] if src.is_dir() else []), "-P", port, str(src), f"root@{ip}:{dst}"])
 
 
 def deadline_command(hard: float, tail_s: int) -> str:
@@ -175,7 +190,8 @@ def up(cfg: PodConfig) -> None:
     pod_id, gpu, price = create(cfg)
     created = time.time()
     hard = int(cfg.budget / price * 3600)
-    state = dict(pod_id=pod_id, gpu=gpu, price=price, created=created, hard_deadline=created + hard, git_sha=sha)
+    state = dict(pod_id=pod_id, gpu=gpu, price=price, cloud=cfg.cloud, created=created, hard_deadline=created + hard,
+                 git_sha=sha)
     STATE.write_text(json.dumps(state, indent=1))
     print(f"pod {pod_id} {gpu} ${price}/h, hard limit {hard / 60:.0f} min")
     try:
@@ -183,13 +199,14 @@ def up(cfg: PodConfig) -> None:
         STATE.write_text(json.dumps(state | dict(ip=ip, port=port), indent=1))
         run(ssh(ip, port, f"git clone -q {cfg.repo} /root/chameleon && git -C /root/chameleon checkout -q {sha} && "
                           "mkdir -p /root/chameleon/runs/qwen_v5/dataset"))
-        for name in INPUTS:
-            scp(ip, port, ROOT / name, f"/root/chameleon/{name}")
+        for name, dst in INPUTS[cfg.milestone]:
+            scp(ip, port, ROOT / name, dst)
         scp(ip, port, TOKEN, "/root/.hf_token")
         run(ssh(ip, port, deadline_command(created + hard, cfg.tail_s)), timeout=60)
         # `;` and `setsid -f` with every stream redirected: nothing of the job may hold the ssh channel open
         run(ssh(ip, port, f"chmod 600 /root/.hf_token; export GIT_SHA={sha}; setsid -f bash "
-                          "/root/chameleon/experiments/flowdpo/runpod_m1.sh > /root/run.log 2>&1 < /dev/null"), timeout=60)
+                          f"/root/chameleon/experiments/flowdpo/runpod_{cfg.milestone}.sh > /root/run.log 2>&1 "
+                          "< /dev/null"), timeout=60)
         print(f"job started at {sha[:8]} after {time.time() - created:.0f}s")
     except BaseException:
         if state := json.loads(STATE.read_text()):
@@ -245,6 +262,7 @@ def main(argv: list[str] | None = None) -> None:
     """CLI."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("step", choices=("up", "watch", "extend", "down"))
+    ap.add_argument("--milestone", choices=tuple(INPUTS), default=PodConfig.milestone)
     ap.add_argument("--budget", type=float, default=PodConfig.budget)
     ap.add_argument("--cloud", choices=("COMMUNITY", "SECURE", "ALL"), default=PodConfig.cloud)
     ap.add_argument("--max-price", type=float, default=PodConfig.max_price)
@@ -252,7 +270,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--gpu", action="append", help="gpu type id, repeatable (default: A6000, L40S, A100 PCIe)")
     args = ap.parse_args(argv)
     cfg = PodConfig(budget=args.budget, cloud=args.cloud, max_price=args.max_price, tail_s=args.tail,
-                    gpus=tuple(args.gpu or PodConfig.gpus))
+                    gpus=tuple(args.gpu or PodConfig.gpus), milestone=args.milestone)
+    use_milestone(cfg.milestone)
     {"up": lambda: up(cfg), "watch": watch, "extend": lambda: extend(cfg), "down": down}[args.step]()
 
 

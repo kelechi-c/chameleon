@@ -5,16 +5,20 @@ rank-16 lora on the same linears is the policy delta, and both are run on the sa
 
 reads only the curated pairs (m1_curated.jsonl, every row keep == true) unless --allow-unfiltered is given.
 
-writes config.json, train_history.json, delta_r16.safetensors and merged_r48.safetensors (v5 + delta in one adapter
-that chameleon.v5.model.load_adapter reads). needs one 80 gb gpu. a relaunch resumes from --out/ckpt.
+writes config.json, train_history.json and, every `save_every` steps, delta_r16_step{N}.safetensors and
+merged_r48_step{N}.safetensors (v5 + delta in one adapter that chameleon.v5.model.load_adapter reads). needs one 80 gb gpu.
+a relaunch resumes from --out/ckpt. the unix time in RENDER_DEADLINE_FILE saves the current step and stops early.
 """
 from __future__ import annotations
 
 import argparse
 import collections
 import dataclasses as dc
+import gc
+import hashlib
 import json
 import math
+import os
 import pathlib as pl
 import random
 import sys
@@ -30,11 +34,16 @@ from chameleon.qport import model as qm
 from chameleon.qport.dit import layout
 from chameleon.v5 import infer, model, train
 from chameleon.v5.common import TRIGGER, fit, say, write_json
+from experiments.flowdpo.build_pairs import pin_base, render_deadline
 from experiments.flowdpo.config import BuildConfig, DpoTrainConfig
 
 CURATED_FILE: str = "m1_curated.jsonl"
 DELTA_FILE: str = "delta_r16.safetensors"
 MERGED_FILE: str = "merged_r48.safetensors"
+PUSH_PATTERNS: tuple[str, ...] = ("config.json", "train_history.json", "delta_r16_step*.safetensors",
+                                  "merged_r48_step*.safetensors")  # never the optimizer state
+PEAK_MAX_GIB: float = 75.0  # preflight fails above this
+CKPT_OFF_GIB: float = 73.0  # checkpointing stays off only below this
 
 
 @dc.dataclass(frozen=True)
@@ -89,15 +98,21 @@ def concat_state(first: dict[str, Tensor], second: dict[str, Tensor]) -> dict[st
             for k in first}
 
 
-def export(mods: dict[str, model.LoraLinear], v5_state: dict[str, Tensor], cfg: DpoTrainConfig, out: pl.Path) -> None:
+def step_file(name: str, step: int | None) -> str:
+    """`name` with a step suffix."""
+    return name if step is None else name.replace(".safetensors", f"_step{step}.safetensors")
+
+
+def export(mods: dict[str, model.LoraLinear], v5_state: dict[str, Tensor], cfg: DpoTrainConfig, out: pl.Path,
+           step: int | None = None) -> None:
     """Write the delta alone and the exact v5 + delta adapter."""
     from safetensors.torch import save_file
 
     if cfg.alpha != cfg.rank:
         raise ValueError("the concatenated export is only exact with alpha = rank")
     delta = model.lora_state(mods)
-    save_file(delta, str(out / DELTA_FILE))
-    save_file(concat_state(v5_state, delta), str(out / MERGED_FILE))
+    save_file(delta, str(out / step_file(DELTA_FILE, step)))
+    save_file(concat_state(v5_state, delta), str(out / step_file(MERGED_FILE, step)))
 
 
 # ---- loss --------------------------------------------------------------------------------------------------------
@@ -123,18 +138,22 @@ def fm_loss(dit: tp.Any, states: Tensor, lay: tp.Any, ref: Tensor, x0: Tensor, n
 def dpo_forward(dit: tp.Any, mods: dict[str, model.LoraLinear], text: tuple[Tensor, Tensor], ref: Tensor,
                 winner: Tensor, loser: Tensor, noise: Tensor, t: Tensor, ref_shape: tuple[int, int],
                 shape: tuple[int, int], cfg: DpoTrainConfig) -> Losses:
-    """Reference then policy on winner and loser, sharing conditioning, noise and timestep. the delta stays on when
-    this returns: checkpointed blocks are recomputed during backward and must see the policy."""
+    """Reference then policy on winner and loser, sharing conditioning, noise and timestep; each model sees the pair as
+    one batch. the delta stays on when this returns: checkpointed blocks are recomputed during backward and must see
+    the policy."""
     states, slots = text
     if int(slots.sum()) * 4 != ref.shape[1]:
         raise ValueError(f"reference slots {int(slots.sum())} x 4 != reference tokens {ref.shape[1]}")
     lay = layout(slots, [ref_shape, shape], dit.cfg)
+    n = winner.shape[0]
+    x0 = torch.cat([winner, loser])
+    states2, ref2, noise2, t2 = (torch.cat([v, v]) for v in (states, ref, noise, t))
     set_delta(mods, 0.0)
     with torch.no_grad():
-        ref_w, ref_l = (fm_loss(dit, states, lay, ref, x, noise, t, False) for x in (winner, loser))
+        base = fm_loss(dit, states2, lay, ref2, x0, noise2, t2, False)
     set_delta(mods, cfg.alpha / cfg.rank)
-    pol_w, pol_l = (fm_loss(dit, states, lay, ref, x, noise, t, cfg.grad_checkpoint) for x in (winner, loser))
-    return Losses(pol_w, pol_l, ref_w, ref_l)
+    pol = fm_loss(dit, states2, lay, ref2, x0, noise2, t2, cfg.grad_checkpoint)
+    return Losses(pol[:n], pol[n:], base[:n], base[n:])
 
 
 # ---- data --------------------------------------------------------------------------------------------------------
@@ -215,7 +234,7 @@ def micro_batch(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, items: list
 # ---- training ----------------------------------------------------------------------------------------------------
 
 
-def preflight(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, items: list[Item], cfg: DpoTrainConfig) -> None:
+def preflight(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, items: list[Item], cfg: DpoTrainConfig) -> float:
     """At zero delta the two policies must agree, and the loss must reach every delta B."""
     big = max(items, key=lambda it: (it.shape[0] * it.shape[1], len(it.caption)))
     gen = torch.Generator(qm.DEV).manual_seed(cfg.seed)
@@ -225,14 +244,72 @@ def preflight(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, items: list[I
     dead = [k for k, m in mods.items() if m.B.grad is None or not float(m.B.grad.norm()) > 0]
     for m in mods.values():
         m.A.grad = m.B.grad = None
+    peak = train.peak_gib()
     say(f"preflight: loss {float(loss.mean().detach()):.4f} delta {float(delta.abs().max().detach()):.2e} "
-        f"peak {train.peak_gib():.1f}gib dead {dead[:3]}")
+        f"peak {peak:.1f}gib checkpointing {cfg.grad_checkpoint} bucket {big.shape} dead {dead[:3]}")
     if not (torch.isfinite(loss).all() and float(delta.abs().max().detach()) < 1e-5 and not dead):
         raise RuntimeError("preflight: reference and policy differ at zero delta, or a target has no gradient")
+    if peak >= PEAK_MAX_GIB:
+        raise RuntimeError(f"preflight: peak {peak:.1f} gib is not below {PEAK_MAX_GIB}")
+    return peak
+
+
+def reset_memory() -> None:
+    """Free cached memory and restart the peak counter."""
+    if qm.DEV == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+
+
+def choose_checkpointing(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, items: list[Item],
+                         cfg: DpoTrainConfig) -> DpoTrainConfig:
+    """Run the preflight without checkpointing on the largest bucket and keep it off if it fits; else checkpoint."""
+    fast = dc.replace(cfg, grad_checkpoint=False)
+    try:
+        if preflight(core, enc, proc, mods, items, fast) < CKPT_OFF_GIB:
+            reset_memory()
+            return fast
+        say("preflight: too close to the memory limit without checkpointing")
+    except torch.cuda.OutOfMemoryError:
+        say("preflight: out of memory without checkpointing")
+    except RuntimeError as e:
+        if "preflight: peak" not in str(e):
+            raise
+        say(str(e))
+    for m in mods.values():
+        m.A.grad = m.B.grad = None
+    reset_memory()
+    safe = dc.replace(cfg, grad_checkpoint=True)
+    preflight(core, enc, proc, mods, items, safe)
+    reset_memory()
+    return safe
+
+
+def push_run(repo: str | None, folder: str, out: pl.Path, message: str, wait: bool = False) -> None:
+    """Upload the run's adapters and records to `folder` of the public dataset repo; a failed mid-run push only warns."""
+    if repo is None:
+        return
+    from huggingface_hub import HfApi
+
+    try:
+        job = HfApi().upload_folder(repo_id=repo, repo_type="dataset", folder_path=str(out), path_in_repo=folder,
+                                    allow_patterns=list(PUSH_PATTERNS), commit_message=f"flow-dpo {folder}: {message}",
+                                    run_as_future=not wait)
+        if not wait:
+            job.add_done_callback(lambda f: say(f"pushed {message}" if f.exception() is None
+                                                else f"warning: push failed ({type(f.exception()).__name__})"))
+        else:
+            say(f"pushed {message}")
+    except Exception as error:  # noqa: BLE001 - a network flake must not kill a run
+        if wait:
+            raise
+        say(f"warning: push failed ({type(error).__name__})")
 
 
 def fit_delta(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, v5_state: dict[str, Tensor], items: list[Item],
-              cfg: DpoTrainConfig, out: pl.Path, push_repo: str | None = None) -> list[dict]:
+              cfg: DpoTrainConfig, out: pl.Path, push_repo: str | None = None,
+              push_folder: str = "runs/m2") -> list[dict]:
     """Accumulated adamw steps; resumes from out/ckpt and exports every `save_every` steps."""
     from safetensors.torch import load_file, save_file
 
@@ -257,14 +334,15 @@ def fit_delta(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, v5_state: dic
             g["lr"] = lr
         gen = torch.Generator(qm.DEV).manual_seed(cfg.seed + step)
         n = sum(len(mb) for mb in plan[step - 1])
-        sums = dict(loss=0.0, delta=0.0, pref=0.0, gap_w=0.0, gap_l=0.0)
+        sums = dict(loss=0.0, delta=0.0, margin=0.0, dpo_acc=0.0, loss_pol_w=0.0, gap_w=0.0, gap_l=0.0)
         for j, sub in enumerate(plan[step - 1]):
             losses = micro_batch(core, enc, proc, mods, [items[i] for i in sub], f"{step}:{j}", gen, ids, cfg)
             loss, delta = flow_dpo_loss(losses, cfg.beta, cfg.sft_weight)
             (loss.sum() / n).backward()
             with torch.no_grad():
-                for k, v in (("loss", loss), ("delta", delta), ("pref", (delta < 0).float()),
-                             ("gap_w", losses.pol_w - losses.ref_w), ("gap_l", losses.pol_l - losses.ref_l)):
+                for k, v in (("loss", loss), ("delta", delta), ("margin", -delta), ("dpo_acc", (delta < 0).float()),
+                             ("loss_pol_w", losses.pol_w), ("gap_w", losses.pol_w - losses.ref_w),
+                             ("gap_l", losses.pol_l - losses.ref_l)):
                     sums[k] += float(v.sum()) / n
         if not math.isfinite(sums["loss"]):
             raise RuntimeError(f"non-finite loss at step {step}")
@@ -274,15 +352,22 @@ def fit_delta(core: tp.Any, enc: tp.Any, proc: tp.Any, mods: dict, v5_state: dic
         history.append(dict(step=step, **{k: round(v, 6) for k, v in sums.items()}, lr=lr, grad_norm=round(gnorm, 4),
                             s_per_step=round((time.time() - t0) / (step - start), 3),
                             peak_gib=round(train.peak_gib(), 1)))
-        if step % 10 == 0 or step in (start + 1, cfg.steps):
+        left = (cfg.steps - step) * history[-1]["s_per_step"]
+        late = step < cfg.steps and time.time() + 1.5 * history[-1]["s_per_step"] > render_deadline()
+        if step == start + 5:
+            say(f"projection: {history[-1]['s_per_step']} s/step, {left / 60:.0f} min left")
+        if step % 10 == 0 or step in (start + 1, cfg.steps) or late:
             say(f"step {step}/{cfg.steps} " + " ".join(f"{k} {v}" for k, v in history[-1].items() if k != "step"))
-        if step % cfg.save_every == 0 or step == cfg.steps:
+        if step % cfg.save_every == 0 or step == cfg.steps or late:
             save_file(model.lora_state(mods), str(ckpt / f"delta_step_{step:04d}.safetensors"))
-            export(mods, v5_state, cfg, out)
+            export(mods, v5_state, cfg, out, step)
             write_json(out / "train_history.json", history)
             torch.save(dict(step=step, opt=opt.state_dict()), ckpt / "state.tmp")
             (ckpt / "state.tmp").replace(ckpt / "state.pt")  # last: its step names a complete checkpoint
-            train.push(push_repo, out, f"flow-dpo step {step}", strict=step == cfg.steps)
+            push_run(push_repo, push_folder, out, f"step {step}", wait=step == cfg.steps or late)
+        if late:
+            say(f"deadline: stopped at step {step}/{cfg.steps}")
+            break
     return history
 
 
@@ -295,14 +380,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--allow-unfiltered", action="store_true", help="also train on rows the curation rejected")
     ap.add_argument("--v5", help="v5 adapter file (default: the published step 800)")
     ap.add_argument("--steps", type=int, default=DpoTrainConfig.steps)
-    ap.add_argument("--push-repo", help="private hf dataset repo to mirror the run to")
+    ap.add_argument("--push-repo", help="public hf dataset repo to mirror the adapters and records to")
+    ap.add_argument("--push-folder", default="runs/m2", help="folder inside --push-repo")
     return ap.parse_args(argv)
 
 
 def run(args: argparse.Namespace) -> None:
     """Data -> base with merged v5 -> zero delta -> preflight -> train."""
-    from experiments.flowdpo.build_pairs import pin_base
-
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
     cfg = DpoTrainConfig(steps=args.steps)
     build = BuildConfig()
@@ -312,19 +396,29 @@ def run(args: argparse.Namespace) -> None:
     say(f"pairs: {len(rows)} {loser_kinds(rows)}")
     pin_base(build)
     v5 = infer.adapter_path(args.v5)
+    v5_sha = hashlib.sha256(v5.read_bytes()).hexdigest()
+    built = json.loads((root / "config.json").read_text()) if (root / "config.json").exists() else {}
+    if args.v5 is None and built.get("lora_sha256", v5_sha) != v5_sha:
+        raise ValueError("the v5 adapter is not the one the losers were rendered with")
     core, enc, proc = model.load_models()
     core.dit.eval()
     v5_state = merge_adapter(core.dit, v5)
     names = model.lora_names(len(core.dit.transformer_blocks))
     mods = model.attach(core.dit, names, cfg.rank, cfg.alpha, cfg.seed)
     items = encode_items(core, root, rows)
-    write_json(args.out / "config.json", dict(cfg=dc.asdict(cfg), base=build.base, base_rev=build.base_rev,
-                                              v5=str(v5), pairs=len(items), loser_kinds=loser_kinds(rows),
-                                              pair_file=args.pairs, allow_unfiltered=args.allow_unfiltered,
-                                              data=args.data, torch=torch.__version__,
+    rev = qm.snapshot(("vae",), build.base).name
+    dtype = next(iter(mods.values())).base.weight.dtype
+    if rev != build.base_rev or dtype != torch.bfloat16:
+        raise RuntimeError(f"wrong base: revision {rev}, dtype {dtype}")
+    cfg = choose_checkpointing(core, enc, proc, mods, items, cfg)
+    write_json(args.out / "config.json", dict(cfg=dc.asdict(cfg), base=build.base, base_rev=rev, dtype=str(dtype),
+                                              v5=v5.name, v5_sha256=v5_sha, pairs=len(items),
+                                              loser_kinds=loser_kinds(rows), pair_file=args.pairs,
+                                              by_source=dict(collections.Counter(r.get("source") for r in rows)),
+                                              allow_unfiltered=args.allow_unfiltered, data=args.data,
+                                              torch=torch.__version__, git_sha=os.environ.get("GIT_SHA"),
                                               argv=sys.argv))
-    preflight(core, enc, proc, mods, items, cfg)
-    fit_delta(core, enc, proc, mods, v5_state, items, cfg, args.out, args.push_repo)
+    fit_delta(core, enc, proc, mods, v5_state, items, cfg, args.out, args.push_repo, args.push_folder)
     say("done")
 
 

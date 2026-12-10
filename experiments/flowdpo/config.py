@@ -84,7 +84,7 @@ class DpoTrainConfig:
     micro_bs: int = 1
     grad_checkpoint: bool = True  # winner and loser graphs are alive at once
     lr: float = 1.5e-5
-    lr_final: float = 3e-6
+    lr_final: float = 2e-6
     warmup: int = 20
     weight_decay: float = 0.01
     grad_clip: float = 1.0
