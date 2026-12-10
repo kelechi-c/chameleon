@@ -197,7 +197,7 @@ def test_sft_loss_is_the_flow_matching_mse_and_reaches_every_adapter(checkpointe
 
 def test_checkpoint_schedules_and_the_two_runs_stay_apart() -> None:
     dpo, plain = TasteDpoConfig(), TasteSftConfig()
-    assert dpo.steps == 150 and dpo.save_steps == (25, 50, 75, 100, 150)
+    assert dpo.steps == 100 and dpo.save_steps == (25, 50, 75, 100)
     assert plain.steps == 400 and plain.save_steps == (100, 200, 300, 400)
     assert dpo.push_folder == "runs/dpo" and plain.push_folder == "runs/sft" and DPO_ADAPTER != SFT_ADAPTER
     assert (plain.lr, plain.lr_final, plain.rank, plain.alpha, plain.eff_batch, plain.logit_mean) == (

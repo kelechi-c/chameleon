@@ -30,6 +30,9 @@ class FakeSigLip:
     def prompt_score(self, im: Image.Image, text: str) -> float:
         return 0.2
 
+    def image(self, im: Image.Image) -> torch.Tensor:
+        return torch.ones(4) / 2
+
 
 def fake_batch(enc, proc, prompts, ims, ids):
     n = 3 + len(prompts[0]) % 5
@@ -121,9 +124,10 @@ def test_all_stages_run(tmp_path: pl.Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert all(torch.equal(after[k.replace(".weight", ".base.weight") if k.replace(".weight", ".base.weight") in after else k], v)
                for k, v in before.items())  # the merged taste weights were put back bit for bit
     ev, styled = tmp_path / "eval", tmp_path / "taste_eval"
-    assert (ev / "taste_eval_sheet.jpg").exists() and (styled / "taste_style_sheet.jpg").exists()
+    assert (ev / "sft_grid.jpg").exists() and (ev / "dpo_grid.jpg").exists() and (styled / "style_compose_grid.jpg").exists()
+    assert (ev / "eval_summary.json").exists() and (styled / "style_summary.json").exists()
     assert len(list((ev / "bench").iterdir())) == 4 and len(list((styled / "style").iterdir())) == 3  # base + 3, v5 + 2
-    assert not (ev / "style").exists() and not (ev / "taste_style_sheet.jpg").exists()
+    assert not (ev / "style").exists() and not (ev / "style_compose_grid.jpg").exists()
     pngs = lambda: {p: p.stat().st_mtime_ns for d in (ev, styled) for p in d.rglob("*.png")}  # noqa: E731
     rendered = pngs()
     assert len(rendered) == 4 * 16 + 3 * 32
@@ -136,4 +140,4 @@ def test_all_stages_run(tmp_path: pl.Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert public and not any("style" in p for p in public)  # nothing that shows a ref reaches the public repo
     assert {(repo, prefix) for repo, prefix, p in pushes if "style" in p} == {(ecfg.refs_repo, "taste_eval")}
     with pytest.raises(FileNotFoundError):
-        eval_taste.run(dc.replace(ecfg, dpo_best=150), tmp_path, None)
+        eval_taste.run(dc.replace(ecfg, dpo_best=999), tmp_path, None)

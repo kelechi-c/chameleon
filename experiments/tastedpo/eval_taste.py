@@ -1,6 +1,7 @@
-"""Two sheets. benchmark: base | every sft checkpoint | every dpo checkpoint on 16 fixed prompts. style: the updated
-handpicked_v2 refs (plus the old h05) under v5 alone, v5 + best sft and v5 + best dpo. the benchmark goes to the public
-repo (eval/); anything that shows a ref goes to the private one (taste_eval/).
+"""Three sheets. benchmark (16 fixed prompts): sft_grid is base | every sft checkpoint, dpo_grid is base | every dpo
+checkpoint. style_compose_grid: the updated handpicked_v2 refs (plus the old h05) under v5 alone, v5 + best sft and
+v5 + best dpo. each comes with mean image statistics and siglip similarities. the benchmark goes to the public repo
+(eval/); anything that shows a ref goes to the private one (taste_eval/).
 
     PYTHONPATH=src:. python -m experiments.tastedpo.eval_taste [--sft-best 300 --dpo-best 25]
 
@@ -15,6 +16,7 @@ import dataclasses as dc
 import hashlib
 import pathlib as pl
 import typing as tp
+from statistics import mean
 
 import torch
 from PIL import Image
@@ -23,8 +25,9 @@ from torch import Tensor, nn
 from chameleon.qport import model as qm
 from chameleon.v5 import benchmark, infer, model
 from chameleon.v5.common import TRIGGER, fit, say, sheet, write_json
+from experiments.tastedpo.build_losers import image_stats
 from experiments.tastedpo.common import OUT, check_base, pin, pull, push, stable_seed
-from experiments.tastedpo.config import DPO_ADAPTER, DPO_FOLDER, SFT_ADAPTER, SFT_FOLDER, EvalConfig
+from experiments.tastedpo.config import DPO_ADAPTER, DPO_FOLDER, SFT_ADAPTER, SFT_FOLDER, SIGLIP, EvalConfig
 
 PROMPTS: tuple[tuple[str, str], ...] = (
     ("portrait_1", "close-up of an old fisherman with a short beard, looking to the left, a harbor behind him"),
@@ -143,8 +146,23 @@ def column(render: tp.Callable[[Job], Image.Image], jobs: list[Job], out: pl.Pat
     return ims
 
 
+def score(judge: tp.Any, cols: dict[str, list[Image.Image]], prompts: list[str],
+          refs: list[Image.Image] | None = None) -> dict[str, dict[str, float]]:
+    """Per column means: colorfulness, contrast, sharpness, siglip prompt score and, with refs, similarity to them."""
+    ref_z = None if refs is None else [judge.image(r) for r in refs]
+    out = {}
+    for name, ims in cols.items():
+        rows = [image_stats(im, 512) | dict(siglip_prompt=judge.prompt_score(im, p))
+                for im, p in zip(ims, prompts, strict=True)]
+        if ref_z is not None:
+            for row, im, z in zip(rows, ims, ref_z, strict=True):
+                row["siglip_ref"] = float(judge.image(im) @ z)
+        out[name] = {k: round(mean(r[k] for r in rows), 4) for k in rows[0]}
+    return out
+
+
 def run(cfg: EvalConfig, data: pl.Path, push_repo: str | None) -> None:
-    """Every column, then both sheets."""
+    """Every column, then the sheets and their numbers."""
     from safetensors.torch import load_file
 
     out, styled_out = data / "eval", data / "taste_eval"  # same names as the folders on the hub
@@ -200,15 +218,24 @@ def run(cfg: EvalConfig, data: pl.Path, push_repo: str | None) -> None:
         model.detach(dit, style)
         restore(mods, plain)
 
-    sheet([(name, [cols[h][i] for h in cols]) for i, (name, _) in enumerate(PROMPTS)], list(cols)).save(
-        out / "taste_eval_sheet.jpg", quality=88)
+    for kind in runs:
+        heads = ["base", *(h for h in cols if h.startswith(f"{kind} "))]
+        sheet([(name, [cols[h][i] for h in heads]) for i, (name, _) in enumerate(PROMPTS)], heads).save(
+            out / f"{kind}_grid.jpg", quality=88)
     sheet([(job[0], [job[2][0], *(styled[h][i] for h in styled)]) for i, job in enumerate(jobs)],
-          ["style ref", *styled]).save(styled_out / "taste_style_sheet.jpg", quality=88)
+          ["style ref", *styled]).save(styled_out / "style_compose_grid.jpg", quality=88)
+
+    from experiments.flowdpo.siglip import SigLip
+
+    judge = SigLip(SIGLIP)
+    write_json(out / "eval_summary.json", dict(benchmark=score(judge, cols, [p for _, p in PROMPTS])))
+    write_json(styled_out / "style_summary.json", dict(style=score(
+        judge, styled, [j[1].removeprefix(TRIGGER) for j in jobs], [j[2][0] for j in jobs])))
     write_json(out / "eval_config.json", dc.asdict(cfg) | dict(
         adapters={f"{k}{s}": digest(p) for (k, s), p in paths.items()}, v5=v5.name, prompts=dict(PROMPTS),
         style_prompts={j[0]: j[1] for j in jobs}, torch=torch.__version__, dev=qm.DEV))
-    push(push_repo, out, ["*.jpg", "*.json", "bench/*.png"], "benchmark sheet", "eval", required=True)
-    push(private, styled_out, ["*.jpg", "style/*.png"], "style sheet", "taste_eval", required=True)
+    push(push_repo, out, ["*.jpg", "*.json", "bench/*.png"], "benchmark sheets", "eval", required=True)
+    push(private, styled_out, ["*.jpg", "*.json", "style/*.png"], "style sheet", "taste_eval", required=True)
 
 
 def main(argv: list[str] | None = None) -> None:

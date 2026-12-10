@@ -11,7 +11,7 @@ DPO_FOLDER: str = "runs/dpo"  # folders of the two training runs inside HF_REPO;
 SFT_FOLDER: str = "runs/sft"
 DPO_ADAPTER: str = "taste_dpo_r16.safetensors"  # step n is exported as <stem>_step<n>.safetensors
 SFT_ADAPTER: str = "taste_sft_r16.safetensors"
-DPO_SAVES: tuple[int, ...] = (25, 50, 75, 100, 150)  # early ones to catch the sweet spot before over-polish
+DPO_SAVES: tuple[int, ...] = (25, 50, 75, 100)  # early ones to catch the sweet spot before over-polish
 SFT_SAVES: tuple[int, ...] = (100, 200, 300, 400)
 TIER: int = 768  # winners, losers and latents have about TIER**2 pixels
 
@@ -56,7 +56,7 @@ class TasteDpoConfig:
     base_rev: str = BASE_REV
     push_folder: str = DPO_FOLDER
     seed: int = 12202
-    steps: int = 150  # the cosine ends here
+    steps: int = 100  # the cosine ends here
     eff_batch: int = 8  # pairs per optimizer step
     micro_bs: int = 0  # pairs per forward; 0 = 4 on 100 gib or more (h200), else 2
     grad_checkpoint: bool = True
