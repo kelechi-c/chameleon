@@ -65,7 +65,7 @@
 - First M1 pod (community L40S, 3 min, about $0.03) failed at `pip`: the RunPod `ubuntu2404` image's system Python refuses installs (PEP 668). Fix: `runpod_m1.sh` installs into a `--system-site-packages` venv and checks every import before the build. The same package list and `build_pairs` import resolve on a local Python 3.12 venv.
 - Second M1 pod (community L40S, about 9 min, about $0.14) was removed while its job was healthy: `cmd && setsid nohup ... &` over ssh backgrounds the whole chain, whose subshell keeps the ssh channel open, so the launcher waited on the job, the connection dropped and the error path removed the pod. Nothing had been uploaded yet. Fix: `setsid -f` with all streams redirected, ssh keepalives, and the log is saved before any error-path removal.
 
-### 2026-12-10 — M1 built (330 curated pairs), owner claude-sonnet-5-5/claude-code (T3 sub-agent)
+### 2026-12-10 — M1 built (330 curated pairs), owner claude-sonnet-5-5/claude-code/c2474dad (T3 sub-agent)
 - **Run:** RunPod A40 48 GB (secure cloud, $0.59/h; no community A40 exists and community 48 GB was out of stock), 107 min, $1.05, built at `376077f4`. With the two failed L40S starts M1 cost $1.22. The user raised the original $0.85 cap during the run. Balance after: $10.82, no pods.
 - **Data:** public `tensorkelechi/chameleon-flowdpo-data` `m1/` (470 losers). Local `out/m1/`. Train on `m1_curated.jsonl`.
 - **Pool:** 786 eligible - 138 moodboard (pixels are private, the output repo is public) = 648 (mj, comix, oldbook, wikiart and k1; k1 was added because the four named sources hold only 316).
@@ -89,3 +89,6 @@
 - **Weak spots of the kept set.** mj winners are upscaled 216x328 tiles (sharpness 298 vs 787 for their losers). Pairs kept only on collapse (21) or leak (22) look weakest on the sheet. Captions describe the winner, which biases the siglip_t / clip_t drop. A stricter set (reason includes style or face) is 278 pairs, 243 without face_contrast.
 - Photo-face bleed (`h03`) still has no clear counterpart: face_margin means are positive (drawn) on both sides.
 - **Next:** M2 on the 294 v5 pairs; accept if style on `locked12` / `handpicked_v2` rises without dino leak or prompt score getting worse.
+- Checks after the run: all 828 images behind the 330 curated rows are on HF. New collapse rule on pilot rows: 07 (blurred portrait, missed before) and 17 now fire on `clip_drop`; 21 (the acceptable owl) still fires, on `siglip_drop`. So the tag is better but also catches caption drift.
+- `dpo_train.py` reads all of `m1_curated.jsonl`, including the 36 face_contrast rows; leaving them out needs a filtered pair file (`--pairs`) or a loser-kind filter.
+- 102 clean k1 winners were cut by the 420 cap. `--max-pairs 522` would render only those (about 30 min of A40).
