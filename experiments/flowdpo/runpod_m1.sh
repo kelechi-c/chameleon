@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # runs on the pod (started once over ssh by runpod_runner.py): hard self-removal timer, deps, previous renders, build.
-# env: GIT_SHA HARD_SECONDS RENDER_DEADLINE. the hf token is the file /root/.hf_token.
+# env: GIT_SHA. files: /root/.hf_token, and the unix times /root/hard_deadline and /root/render_deadline, both
+# re-read while running so the launcher can give the job more time.
 set -uo pipefail
 cd /root/chameleon
 eval "$(tr '\0' '\n' </proc/1/environ | grep -E '^RUNPOD_(POD_ID|API_KEY)=' | sed 's/^/export /')"
 out=/root/out/m1
 mkdir -p "$out/images"
 remove() { runpodctl remove pod "$RUNPOD_POD_ID" >/dev/null 2>&1; }
-(sleep "$HARD_SECONDS"; remove) >/dev/null 2>&1 &
+(while [ "$(date +%s)" -lt "$(cat /root/hard_deadline)" ]; do sleep 20; done; remove) >/dev/null 2>&1 &
+export RENDER_DEADLINE_FILE=/root/render_deadline
 if command -v runpodctl >/dev/null && [ -n "${RUNPOD_API_KEY:-}" ]; then echo "self-removal: available"
 else echo "self-removal: unavailable, the local watchdog has to remove the pod"; fi
 

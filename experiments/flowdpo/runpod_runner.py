@@ -2,6 +2,7 @@
 
     python3 -m experiments.flowdpo.runpod_runner up      # create the pod and start the job
     python3 -m experiments.flowdpo.runpod_runner watch   # follow the log, remove the pod when done, failed or late
+    python3 -m experiments.flowdpo.runpod_runner extend --budget 1.2   # more time for the running pod
     python3 -m experiments.flowdpo.runpod_runner down    # remove the pod now
 
 run from the repo root with -m (select.py in this folder would shadow the stdlib otherwise).
@@ -148,6 +149,21 @@ def scp(ip: str, port: str, src: pl.Path, dst: str) -> None:
     run(["scp", *OPTS, "-P", port, str(src), f"root@{ip}:{dst}"])
 
 
+def deadline_command(hard: float, tail_s: int) -> str:
+    """Shell that sets the pod's removal time and the time rendering stops."""
+    return (f"echo {int(hard)} > /root/hard_deadline.tmp && mv /root/hard_deadline.tmp /root/hard_deadline && "
+            f"echo {int(hard - tail_s)} > /root/render_deadline")
+
+
+def extend(cfg: PodConfig) -> None:
+    """Give the running pod the life that `cfg.budget` dollars pay for, counted from its creation."""
+    state = json.loads(STATE.read_text())
+    hard = state["created"] + cfg.budget / state["price"] * 3600
+    run(ssh(state["ip"], state["port"], deadline_command(hard, cfg.tail_s)), timeout=60)
+    STATE.write_text(json.dumps(state | dict(hard_deadline=hard), indent=1))
+    print(f"pod {state['pod_id']} now lives {(hard - state['created']) / 60:.0f} min (${cfg.budget})")
+
+
 def up(cfg: PodConfig) -> None:
     """Create the pod, ship token and inputs, clone the pushed commit and start the job detached."""
     sha = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).stdout.strip()
@@ -170,10 +186,9 @@ def up(cfg: PodConfig) -> None:
         for name in INPUTS:
             scp(ip, port, ROOT / name, f"/root/chameleon/{name}")
         scp(ip, port, TOKEN, "/root/.hf_token")
-        left = int(created + hard - time.time())
-        env = f"GIT_SHA={sha} HARD_SECONDS={left} RENDER_DEADLINE={int(created + hard - cfg.tail_s)}"
+        run(ssh(ip, port, deadline_command(created + hard, cfg.tail_s)), timeout=60)
         # `;` and `setsid -f` with every stream redirected: nothing of the job may hold the ssh channel open
-        run(ssh(ip, port, f"chmod 600 /root/.hf_token; export {env}; setsid -f bash "
+        run(ssh(ip, port, f"chmod 600 /root/.hf_token; export GIT_SHA={sha}; setsid -f bash "
                           "/root/chameleon/experiments/flowdpo/runpod_m1.sh > /root/run.log 2>&1 < /dev/null"), timeout=60)
         print(f"job started at {sha[:8]} after {time.time() - created:.0f}s")
     except BaseException:
@@ -189,7 +204,7 @@ def watch(every: float = 45.0) -> None:
     state = json.loads(STATE.read_text())
     ip, port, seen, silent = state["ip"], state["port"], 0, 0
     try:
-        while time.time() < state["hard_deadline"]:
+        while time.time() < json.loads(STATE.read_text())["hard_deadline"]:
             got = run(ssh(ip, port, "cat /root/run.log; echo; ls /root/DONE /root/FAILED 2>/dev/null"), timeout=90,
                       check=False)
             if got.returncode not in (0, 2):
@@ -229,7 +244,7 @@ def down() -> None:
 def main(argv: list[str] | None = None) -> None:
     """CLI."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("step", choices=("up", "watch", "down"))
+    ap.add_argument("step", choices=("up", "watch", "extend", "down"))
     ap.add_argument("--budget", type=float, default=PodConfig.budget)
     ap.add_argument("--cloud", choices=("COMMUNITY", "SECURE", "ALL"), default=PodConfig.cloud)
     ap.add_argument("--max-price", type=float, default=PodConfig.max_price)
@@ -238,7 +253,7 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     cfg = PodConfig(budget=args.budget, cloud=args.cloud, max_price=args.max_price, tail_s=args.tail,
                     gpus=tuple(args.gpu or PodConfig.gpus))
-    {"up": lambda: up(cfg), "watch": watch, "down": down}[args.step]()
+    {"up": lambda: up(cfg), "watch": watch, "extend": lambda: extend(cfg), "down": down}[args.step]()
 
 
 if __name__ == "__main__":

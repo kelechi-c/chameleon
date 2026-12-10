@@ -5,7 +5,7 @@ and for stylized portraits also by the base with the adapter turned down (face c
 
 stage 1 judges every winner and drops the incoherent ones before anything is rendered, stage 2 renders the losers,
 stage 3 judges them and curates. needs one 48 gb gpu. renders are saved as they are made and reused on a relaunch.
-RENDER_DEADLINE (unix seconds) stops stage 2 early; what was rendered by then is still scored and curated.
+the unix time in RENDER_DEADLINE_FILE stops stage 2 early; what was rendered by then is still scored and curated.
 """
 from __future__ import annotations
 
@@ -121,6 +121,14 @@ def prefetch_base(cfg: BuildConfig) -> cf.Future:
         return hf_hub_download(cfg.lora_repo, cfg.lora_file)
 
     return cf.ThreadPoolExecutor(1).submit(get)
+
+
+def render_deadline() -> float:
+    """Unix seconds after which no render starts. read before every render, so a running job can be given more time."""
+    path = os.environ.get("RENDER_DEADLINE_FILE")
+    if path and pl.Path(path).exists():
+        return float(pl.Path(path).read_text())
+    return float("inf")
 
 
 def free() -> None:
@@ -255,8 +263,8 @@ def uploader(out: pl.Path, cfg: BuildConfig, on: bool) -> tp.Callable[..., None]
 
 
 def stage2(cands: list[dict], face_ids: list[str], files: dict[str, str], winners: dict[str, dict],
-           lora: pl.Path, cfg: BuildConfig, cur: CurateConfig, out: pl.Path, push: tp.Callable,
-           deadline: float) -> tuple[list[dict], dict]:
+           lora: pl.Path, cfg: BuildConfig, cur: CurateConfig, out: pl.Path,
+           push: tp.Callable) -> tuple[list[dict], dict]:
     """Render the missing losers in priority order; returns the rows that have one."""
     t = time.time()
     m = infer.load(str(lora))
@@ -277,7 +285,7 @@ def stage2(cands: list[dict], face_ids: list[str], files: dict[str, str], winner
         path = out / r["loser_path"]
         if path.exists():
             continue
-        if time.time() + (mean(latency) if latency else 30.0) > deadline:
+        if time.time() + (mean(latency) if latency else 30.0) > render_deadline():
             say(f"render deadline: stopped at {n}/{len(jobs)}")
             break
         im, s = evaluate.timed(lambda: sample(m, mods, r, files, cfg, r["lora_scale"]))
@@ -352,7 +360,6 @@ def versions() -> dict[str, str]:
 def build(select: SelectConfig, cfg: BuildConfig, cur: CurateConfig, out: pl.Path, push_on: bool) -> dict:
     """Pool -> stage 1 -> renders -> scores -> curated set."""
     started = time.time()
-    deadline = float(os.environ.get("RENDER_DEADLINE", "inf"))
     pin_base(cfg)
     held_ids = {c.style for c in benchmark.locked_cases()}
     rows, images, info = load_pool(select, cur, held_ids)
@@ -387,7 +394,7 @@ def build(select: SelectConfig, cfg: BuildConfig, cur: CurateConfig, out: pl.Pat
     config["lora_sha256"] = hashlib.sha256(lora.read_bytes()).hexdigest()
     write_json(out / "config.json", config)
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
-    done, timing = stage2(cands, face_ids, files, winners, lora, cfg, cur, out, push, deadline)
+    done, timing = stage2(cands, face_ids, files, winners, lora, cfg, cur, out, push)
     t = time.time()
     scored = curate_rows(stage3(done, winners, cfg, cur, out), cur)
     timing |= dict(stage1_s=stage1_s, stage3_s=round(time.time() - t, 1), total_s=round(time.time() - started, 1))
