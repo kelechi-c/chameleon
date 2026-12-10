@@ -121,7 +121,7 @@ class EvalConfig:
     dpo_steps: tuple[int, ...] = DPO_SAVES
     ref_alpha: float = 0.6  # strength under the style reference
     ref_seed: int = 1234  # the v5 showcase seed, so the v5-only column matches its renders
-    sft_best: int = 200  # checkpoints composed with v5: priors, rerun with --sft-best / --dpo-best after a look
+    sft_best: int = 100  # composed with v5. picked by eye on sft_grid: 200+ breaks content (the dpo ones look alike)
     dpo_best: int = 50
     # private (needs HF_TOKEN). the refs are read from it and every output that shows them is pushed back to it
     refs_repo: str = "tensorkelechi/chameleon-private-eval"

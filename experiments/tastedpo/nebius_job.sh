@@ -3,7 +3,7 @@
 # the timeout, whatever happens to this laptop, and leaves no disk.
 #   bash experiments/tastedpo/nebius_job.sh [--dry-run]   # costs money; COMMIT must be on github
 # needs a subnet and a mysterybox secret with the key HF_TOKEN. after a preemption run it again: every stage resumes
-# from the hub.
+# from the hub. EVAL_ONLY=1 skips straight to eval (every checkpoint must be on the hub).
 set -euo pipefail
 export AI_AGENT="${AI_AGENT:-claude-code}"
 PROFILE="${PROFILE:-kelechi2}"
@@ -16,6 +16,6 @@ NAME="${NAME:-tastedpo-${COMMIT:0:7}}"
 nebius -p "$PROFILE" ai job create --parent-id "$(nebius config get parent-id -p "$PROFILE")" --name "$NAME" \
   --image "$IMAGE" --platform "$PLATFORM" --preset 1gpu-16vcpu-200gb --timeout 3h --preemptible \
   --follows-spot-price --restart-policy never --disk-size 250Gi \
-  --env "COMMIT=$COMMIT" --env-secret "HF_TOKEN=$SECRET" \
+  --env "COMMIT=$COMMIT" --env "EVAL_ONLY=${EVAL_ONLY:-0}" --env-secret "HF_TOKEN=$SECRET" \
   --inject-file "$HERE/job.sh:/opt/job.sh" --container-command bash --args /opt/job.sh \
   --async --format json "$@"
