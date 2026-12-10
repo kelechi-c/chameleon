@@ -59,3 +59,6 @@
   - The repo `.gitignore` is an allowlist, so `experiments/` is currently ignored: M1's commit needs `!/experiments/` rules.
   - RunPod fallback was not written (Modal worked). Modal volumes `chameleon-flowdpo-hf` (weights, billed storage) and `chameleon-flowdpo-out` are kept for the full run.
 - **Next (M1 proposal):** keep a pair only if `style_gap > 0.03` (11/24 today, same count at 0.08), add a mismatch check on ref vs target for wikiart, add face-provoking refs. At ~46% yield, 350-400 kept pairs means rendering nearly all 786 (about 1 h of A100-80GB, roughly $3-4), more than the Modal credit that seems left.
+
+### 2026-12-10 — M1 RunPod: REST API unreachable
+- `rest.runpod.io` returned NXDOMAIN from local, Cloudflare and Google resolvers, so `runpodctl pod create/list/delete` fail (`runpodctl get pod` and `user` still work). Broke: pod creation. Fix: `runpod_runner.py` calls the GraphQL API (`api.runpod.io/graphql`) directly.

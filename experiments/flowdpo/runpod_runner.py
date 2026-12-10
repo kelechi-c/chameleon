@@ -1,10 +1,12 @@
 """Build the m1 set on one runpod community gpu: create, ship the inputs, start runpod_m1.sh, watch, remove.
 
-    python experiments/flowdpo/runpod_runner.py up      # create the pod and start the job
-    python experiments/flowdpo/runpod_runner.py watch   # follow the log, remove the pod when done, failed or late
-    python experiments/flowdpo/runpod_runner.py down    # remove the pod now
+    python3 -m experiments.flowdpo.runpod_runner up      # create the pod and start the job
+    python3 -m experiments.flowdpo.runpod_runner watch   # follow the log, remove the pod when done, failed or late
+    python3 -m experiments.flowdpo.runpod_runner down    # remove the pod now
 
+run from the repo root with -m (select.py in this folder would shadow the stdlib otherwise).
 the pod clones the public repo at a pushed commit. the hf token is copied over ssh as a file, never as pod env.
+talks to runpod's graphql api (rest.runpod.io, which runpodctl uses for pods, did not resolve on 2026-12-10).
 """
 from __future__ import annotations
 
@@ -15,6 +17,8 @@ import pathlib as pl
 import subprocess
 import sys
 import time
+import tomllib
+import urllib.request
 
 HERE = pl.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -22,6 +26,8 @@ STATE = HERE / "out/m1/pod.json"
 LOG = HERE / "out/m1/run.log"
 TOKEN = pl.Path.home() / ".cache/huggingface/token"
 KEY = pl.Path.home() / ".runpod/ssh/runpodctl-ssh-key"
+RUNPOD_CONFIG = pl.Path.home() / ".runpod/config.toml"
+API = "https://api.runpod.io/graphql"
 INPUTS: tuple[str, ...] = ("runs/qwen_v5/dataset/manifest.json", "runs/qwen_v5/dataset/captions.json",
                            "runs/qwen_v5/gates.json")
 
@@ -31,6 +37,8 @@ class PodConfig:
     """What to rent and for how long."""
 
     gpus: tuple[str, ...] = ("NVIDIA RTX A6000", "NVIDIA L40S", "NVIDIA A100 80GB PCIe")
+    cloud: str = "COMMUNITY"
+    cuda: tuple[str, ...] = ("12.8", "12.9", "13.0", "13.1", "13.2")
     image: str = "runpod/pytorch:1.0.3-cu1281-torch291-ubuntu2404"
     repo: str = "https://github.com/kelechi-c/chameleon.git"
     disk_gb: int = 150
@@ -47,49 +55,63 @@ def run(cmd: list[str], timeout: float = 600, check: bool = True) -> subprocess.
     return done
 
 
-def find(value: object, key: str) -> object:
-    """The first non-empty `key` anywhere in a runpodctl json answer."""
-    if isinstance(value, dict):
-        if value.get(key):
-            return value[key]
-        value = list(value.values())
-    if isinstance(value, list):
-        for item in value:
-            if (got := find(item, key)) is not None:
-                return got
-    return None
+def api(query: str, **variables: object) -> dict:
+    """One graphql call with the local runpodctl api key (sent only as a header)."""
+    key = tomllib.loads(RUNPOD_CONFIG.read_text())["apikey"]
+    body = json.dumps(dict(query=query, variables=variables)).encode()
+    req = urllib.request.Request(API, body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                             "User-Agent": "runpod-runner"})
+    with urllib.request.urlopen(req, timeout=60) as res:
+        got = json.load(res)
+    if got.get("errors"):
+        raise RuntimeError("; ".join(e["message"] for e in got["errors"])[:300])
+    return got["data"]
 
 
 def pods() -> list[dict]:
-    """Running and stopped pods."""
-    return json.loads(run(["runpodctl", "pod", "list", "--all"]).stdout or "[]")
+    """Every pod of the account, with its public ports."""
+    return api("query { myself { pods { id name desiredStatus costPerHr "
+               "runtime { ports { ip isIpPublic privatePort publicPort } } } } }")["myself"]["pods"]
+
+
+def balance() -> float:
+    """Remaining account credit in dollars."""
+    return float(api("query { myself { clientBalance } }")["myself"]["clientBalance"])
 
 
 def remove(pod_id: str) -> None:
     """Delete the pod and make sure it is gone."""
-    for _ in range(5):
-        run(["runpodctl", "pod", "delete", pod_id], check=False)
-        if not any(p.get("id") == pod_id for p in pods()):
-            print(f"pod {pod_id} removed")
-            return
+    for _ in range(8):
+        try:
+            api("mutation($id: String!) { podTerminate(input: {podId: $id}) }", id=pod_id)
+        except (OSError, RuntimeError) as e:
+            print(f"terminate: {e}")
+        try:
+            if not any(p["id"] == pod_id for p in pods()):
+                print(f"pod {pod_id} removed")
+                return
+        except (OSError, RuntimeError) as e:
+            print(f"pod list: {e}")
         time.sleep(10)
-    raise RuntimeError(f"pod {pod_id} is still listed: remove it by hand")
+    raise RuntimeError(f"pod {pod_id} may still be running: remove it by hand")
 
 
 def create(cfg: PodConfig) -> tuple[str, str, float]:
     """The first gpu type that provisions: (pod id, gpu, dollars per hour)."""
+    env = [dict(key="PUBLIC_KEY", value=KEY.with_suffix(".pub").read_text().strip())]
     for gpu in cfg.gpus:
-        done = run(["runpodctl", "pod", "create", "--name", cfg.name, "--image", cfg.image, "--gpu-id", gpu,
-                    "--cloud-type", "COMMUNITY", "--public-ip", "--ports", "22/tcp", "--min-cuda-version", "12.8",
-                    "--container-disk-in-gb", str(cfg.disk_gb)], check=False)
-        if done.returncode:
-            print(f"{gpu}: not provisioned: {(done.stderr or done.stdout).strip()[:200]}")
+        want = dict(cloudType=cfg.cloud, gpuCount=1, gpuTypeId=gpu, name=cfg.name, imageName=cfg.image,
+                    containerDiskInGb=cfg.disk_gb, volumeInGb=0, ports="22/tcp", supportPublicIp=True, startSsh=True,
+                    allowedCudaVersions=list(cfg.cuda), env=env)
+        try:
+            got = api("mutation($in: PodFindAndDeployOnDemandInput) { podFindAndDeployOnDemand(input: $in) "
+                      "{ id costPerHr } }", **{"in": want})["podFindAndDeployOnDemand"]
+        except RuntimeError as e:
+            print(f"{gpu}: not provisioned: {e}")
             continue
-        got = json.loads(done.stdout)
-        pod_id, price = str(find(got, "id")), find(got, "costPerHr")
-        if price is None:
-            price = find(json.loads(run(["runpodctl", "pod", "get", pod_id]).stdout), "costPerHr")
-        return pod_id, gpu, float(price)
+        if got:
+            return got["id"], gpu, float(got["costPerHr"])
+        print(f"{gpu}: not provisioned")
     raise RuntimeError("no gpu type could be provisioned")
 
 
@@ -97,10 +119,14 @@ def ssh_target(pod_id: str, timeout: float = 600) -> tuple[str, str]:
     """(ip, port) once ssh answers."""
     end = time.time() + timeout
     while time.time() < end:
-        got = json.loads(run(["runpodctl", "ssh", "info", pod_id], check=False).stdout or "{}")
-        ip, port = find(got, "ip"), find(got, "port")
-        if ip and port and run(ssh(str(ip), str(port), "true"), timeout=40, check=False).returncode == 0:
-            return str(ip), str(port)
+        mine = next((p for p in pods() if p["id"] == pod_id), None)
+        if mine is None:
+            raise RuntimeError("the pod is gone")
+        for port in (mine["runtime"] or {}).get("ports") or []:
+            if port["privatePort"] == 22 and port["isIpPublic"]:
+                ip, public = str(port["ip"]), str(port["publicPort"])
+                if run(ssh(ip, public, "true"), timeout=40, check=False).returncode == 0:
+                    return ip, public
         time.sleep(10)
     raise RuntimeError("ssh never became reachable")
 
@@ -124,7 +150,7 @@ def up(cfg: PodConfig) -> None:
     sha = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).stdout.strip()
     if sha != run(["git", "-C", str(ROOT), "rev-parse", "origin/main"]).stdout.strip():
         raise RuntimeError("HEAD is not pushed: the pod clones from origin")
-    if mine := [p for p in pods() if p.get("name") == cfg.name]:
+    if mine := [p for p in pods() if p["name"] == cfg.name]:
         raise RuntimeError(f"a pod named {cfg.name} already exists: {[p['id'] for p in mine]}")
     STATE.parent.mkdir(parents=True, exist_ok=True)
     pod_id, gpu, price = create(cfg)
@@ -161,7 +187,7 @@ def watch(every: float = 45.0) -> None:
                       check=False)
             if got.returncode not in (0, 2):
                 silent += 1
-                if not any(p.get("id") == state["pod_id"] for p in pods()) or silent > 10:
+                if not any(p["id"] == state["pod_id"] for p in pods()) or silent > 10:
                     print("pod unreachable or gone")
                     return
             else:
@@ -190,7 +216,7 @@ def down() -> None:
         state["minutes"] = round((state["removed"] - state["created"]) / 60, 1)
         state["cost_estimate"] = round(state["price"] * state["minutes"] / 60, 3)
         STATE.write_text(json.dumps(state, indent=1))
-    print(f"lived {state['minutes']} min, about ${state['cost_estimate']}")
+    print(f"lived {state['minutes']} min, about ${state['cost_estimate']}; balance ${balance():.3f}, {len(pods())} pods")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -198,8 +224,11 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("step", choices=("up", "watch", "down"))
     ap.add_argument("--budget", type=float, default=PodConfig.budget)
+    ap.add_argument("--cloud", choices=("COMMUNITY", "SECURE"), default=PodConfig.cloud)
+    ap.add_argument("--gpu", action="append", help="gpu type id, repeatable (default: A6000, L40S, A100 PCIe)")
     args = ap.parse_args(argv)
-    {"up": lambda: up(PodConfig(budget=args.budget)), "watch": watch, "down": down}[args.step]()
+    cfg = PodConfig(budget=args.budget, cloud=args.cloud, gpus=tuple(args.gpu or PodConfig.gpus))
+    {"up": lambda: up(cfg), "watch": watch, "down": down}[args.step]()
 
 
 if __name__ == "__main__":
