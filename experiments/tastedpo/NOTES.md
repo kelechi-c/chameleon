@@ -211,3 +211,6 @@ of the margin comes from `gap_l` (the loser getting worse, +0.036 at 100), and `
 warmer accents (red trim on the cyclist, coloured NIGHT lettering), a little more surface detail. From step 75 on,
 flat skies get blotchy mottling (clear in 200 px crops of `portrait_1` and `figure_2`); step 50 is nearly clean. The
 effect is small next to SFT. **Composed step: 50**, chosen by eye for the mottling, before any composition number.
+
+**Later the same day.** Step 100 (not 50) was composed with v5 and m2 under a style reference and lowered the style
+judges at cfg 1; table and notes in `experiments/v6_pdr/NOTES.md`.

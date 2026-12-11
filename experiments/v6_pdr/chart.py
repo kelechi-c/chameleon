@@ -32,6 +32,7 @@ class Point:
     means: dict[str, float]
     color: str
     hollow: bool = False
+    marker: str = "o"
 
 
 def points() -> list[Point]:
@@ -67,7 +68,7 @@ def panel(ax: plt.Axes, pts: list[Point], key: str, title: str) -> None:
     ax.set_xlim(min(xs) - wx * 0.08, max(xs) + wx * 0.75)
     ax.set_ylim(min(ys) - wy * 0.12, max(ys) + wy * 0.12)
     for p in pts:
-        ax.scatter(p.means["dino_leakage"], p.means[key], s=95, zorder=3, linewidth=1.8,
+        ax.scatter(p.means["dino_leakage"], p.means[key], s=95, zorder=3, linewidth=1.8, marker=p.marker,
                    facecolor=PAPER if p.hollow else p.color, edgecolor=p.color)
     gap = (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.043
     placed: list[tuple[float, float]] = []

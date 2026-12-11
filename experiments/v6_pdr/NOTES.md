@@ -65,3 +65,40 @@ Job `aijob-e00mgmn2b5gdk8hqh0` (shared with Taste-DPO v2), preemptible H100, com
   be a partial version (positions jittered or coarsened, not erased).
 - **What it does not prove.** There is no no-PDR control from today's trainer (see above), so the whole gap cannot be
   pinned on PDR; a trainer or data-pipeline difference against the v5 release is not ruled out.
+
+### 2026-12-11 — eval only: 3-branch CFG + APG, and Taste-DPO v2 on v5 and m2
+
+Job `aijob-e00n4vqychgtccc45s`, preemptible H100 ($2.37/h spot; H200 $2.50), commit `b733d4f`, 11:18:51 → 11:39:43 UTC
+(about $0.83 by run time). No failures; no job, instance or disk left afterwards. `out/eval_cfg_taste/`; public:
+`tensorkelechi/chameleon-v6-pdr/eval_cfg_taste/`. h03 renders are in the private repo only.
+
+| arm (locked12) | OneIG | CSD | DINO leak | CLIP-T | SigLIP-T | color | sharpness | s/image |
+|---|---|---|---|---|---|---|---|---|
+| v5 s800 | 0.5231 | 0.5487 | 0.0937 | 0.2412 | 0.1802 | 67.9 | 1711 | 2.2 |
+| v5 + CFG flat | **0.7167** | 0.6072 | 0.0999 | **0.2644** | 0.2050 | 68.4 | 1778 | 6.1 |
+| v5 + CFG taper | 0.6648 | 0.6191 | 0.0996 | 0.2574 | 0.2023 | 69.8 | 1889 | 6.1 |
+| v5 + taste | 0.4379 | 0.5193 | 0.0881 | 0.2293 | 0.1692 | 82.3 | 1742 | 2.2 |
+| v5 + taste + CFG taper | 0.6077 | **0.6233** | 0.0986 | 0.2557 | 0.1971 | 75.9 | 1993 | 6.1 |
+| m2 s100 | 0.6726 | 0.5720 | 0.1044 | 0.2550 | 0.1945 | 70.9 | 3026 | 2.2 |
+| m2 + taste | 0.6193 | 0.5343 | 0.0982 | 0.2502 | 0.1839 | 84.8 | 3169 | 2.2 |
+| m2 + taste + CFG taper | 0.6815 | 0.6105 | 0.1080 | 0.2631 | 0.1978 | 78.4 | 3208 | 6.1 |
+
+n = 12, one seed; compare within this job only and treat differences under about 0.03 as noise.
+
+- **Factorized CFG is the win.** v5 + CFG flat against v5: OneIG +0.19 (11 of 12 cases up), CSD +0.06 (9 of 12),
+  CLIP-T +0.023, DINO +0.006. It is level with or above m2 at cfg 1 on every judge; the OneIG edge over m2 is not
+  robust (6 of 12 up), the CSD one is more so (9 of 12). Cost: 2.8x the time per image.
+- **APG did almost nothing here.** The part of the style delta parallel to `v_full` holds 13% of its energy at step 0
+  and under 1% from step 5 on, so `eta = 0` removes next to nothing: this is close to plain 3-branch CFG. No `eta = 1`
+  arm was run to measure it.
+- **Taper:** against flat, OneIG -0.05, CSD +0.01, leak unchanged. The two also differ in peak weight (2.2 vs 2.0), so
+  this does not isolate the taper. No reason to prefer it.
+- **Taste-DPO v2 under a style ref hurts** at cfg 1: v5 OneIG -0.09, CSD -0.03, CLIP-T -0.012 (down in 10 of 12); m2
+  OneIG -0.05, CSD -0.04 (down in 10 of 12). By eye it adds saturation and artifacts (red line in `s89`, coloured grass
+  in the `s25` ink drawing). With CFG the CSD loss goes away but OneIG stays lower than CFG alone.
+- **By eye:** CFG renders objects more completely and drops the reference's building fragments from the `s43`
+  chameleon; on private h03 the lines are heavier, closer to the ref.
+- **Taste step:** 100 was run, as asked. The v2 notes had picked 50 by eye for sky mottling, before any composition
+  number; step 50 under a ref is untested.
+- **Weights were not tuned:** one setting, fixed before the run. Next: `w_style` / `w_text` sweep on v5, with an
+  `eta = 1` control; peak memory per arm is not comparable here (judges load after the first arm).
