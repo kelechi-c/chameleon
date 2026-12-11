@@ -214,3 +214,7 @@ effect is small next to SFT. **Composed step: 50**, chosen by eye for the mottli
 
 **Later the same day.** Step 100 (not 50) was composed with v5 and m2 under a style reference and lowered the style
 judges at cfg 1; table and notes in `experiments/v6_pdr/NOTES.md`.
+
+**Later still: step 50 under v6-PDR** (`experiments/v6_pdr/NOTES.md`, compose entry): composed unmerged at 0.5 and 1.0
+it did not raise style similarity on locked12 (OneIG down, CSD flat); on the 56 handpicked renders CSD rose a little.
+

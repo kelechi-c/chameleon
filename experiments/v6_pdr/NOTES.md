@@ -55,7 +55,8 @@ Job `aijob-e00mgmn2b5gdk8hqh0` (shared with Taste-DPO v2), preemptible H100, com
 | v6-PDR s600 | 0.3731 | 0.3541 | 0.0705 | 0.2473 | 0.2982 | 0.94 |
 | v6-PDR s800 | 0.4181 | 0.4113 | 0.0806 | 0.2410 | 0.4501 | 0.94 |
 
-- Picked s800 by the declared rule. The compose stage (v6 + taste) was skipped on purpose: v6 is far below v5.
+- Picked s800 by the declared rule. The compose stage (v6 + taste) was first skipped because v6 is far below v5;
+  it was run later the same day (next entry but one).
 - **By eye (one seed):** v6 keeps a rough palette but loses the medium. `s63` cyanotype gains warm bread colours, `s25`
   sumi-e gets an orange fox, `s74` 32-bit dither turns flat green, `s89` high-key becomes a normal watercolour, `s43`
   cut paper becomes flat halftone. The lower DINO leak comes with the lower style, not instead of it.
@@ -106,3 +107,52 @@ n = 12, one seed; compare within this job only and treat differences under about
 - **Weights were not tuned:** one setting, fixed before the run. Next, on v5: a sweep with `w_text != w_style` (for
   example 1.5 / 3 and 3 / 1.5), plain CFG at the same scale as the control, and an `eta = 1` arm for APG.
 - Peak memory per arm is not comparable here (the judges load after the first arm).
+
+### 2026-12-11 — compose: v6-PDR + unmerged Taste-DPO v2 (owner claude-sonnet-5-5/claude-code/6553f2e8)
+
+Job `aijob-e00a9qwnm34e44qryy`, preemptible H100, commit `10c903e`, 12:22 → 12:43 UTC (about $0.80); no preemption.
+v5 and v6 arms reused from job `e00mgmn2b5gdk8hqh0`. v6 step 800 by the declared pick rule. **Taste step 50 is a
+deviation from the declared rule (100):** chosen by eye on the v2 benchmark sheet, for the mottled skies at 75 / 100,
+before any composition number existed. Stack = one fp32 rank-40 adapter (concatenated factors), nothing merged.
+
+| locked12 (n = 12) | OneIG | CSD | DINO leak | CLIP-T | face dino (n = 17) | face kept |
+|---|---|---|---|---|---|---|
+| v5 s800 (same GPU) | 0.5219 | 0.5475 | 0.0906 | 0.2405 | 0.4173 | 0.82 |
+| m2 s100 (A40, earlier run) | 0.6762 | 0.5834 | 0.1066 | 0.2610 | 0.4222 | 0.94 |
+| v6-PDR s600 | 0.3731 | 0.3541 | 0.0705 | 0.2473 | 0.4922 | 0.94 |
+| v6-PDR s800 | 0.4181 | 0.4113 | 0.0806 | 0.2410 | 0.4617 | 0.94 |
+| v6 s800 + taste v2 @ 0.5 | 0.3474 | 0.4228 | 0.0854 | 0.2344 | 0.4375 | 0.94 |
+| v6 s800 + taste v2 @ 1.0 | 0.3292 | 0.4154 | 0.0956 | 0.2284 | 0.4226 | 0.94 |
+
+| handpicked (56, public refs) | OneIG | CSD | DINO leak |
+|---|---|---|---|
+| v5 s800 | 0.6586 | 0.5826 | 0.1443 |
+| v6-PDR s800 | 0.4693 | 0.4332 | 0.1073 |
+| v6 s800 + taste @ 0.5 | 0.4626 | 0.4551 | 0.1104 |
+| v6 s800 + taste @ 1.0 | 0.4546 | 0.4732 | 0.1187 |
+
+handpicked_v2 subset (12 private-sheet rows): v5 OneIG .734 / CSD .681 / leak .282; v6 .548 / .500 / .177; + 0.5
+.586 / .513 / .170; + 1.0 .557 / .517 / .179.
+
+- **Taste does not rescue v6.** locked12 OneIG falls further (-0.07, -0.09), CSD is flat, CLIP-T drops a little. On the
+  56 handpicked renders CSD rises (+0.02, +0.04) while OneIG is flat to slightly down. The judges disagree; by eye it
+  adds saturation and stray colours. face dino falls (0.46 → 0.42), which here is the added colour, not better faces.
+- **h03 by eye:** v5 keeps the angular two-colour ink drawing. v6 does not: the astronaut row turns into a navy and
+  pink halftone print and the portrait row into a conventional pretty face with multicolour strokes. Taste adds more
+  colours the reference does not have (OneIG on `h03_a`: v5 .26, v6 .05, + 1.0 -.11).
+- **h05_old by eye:** all four arms give a generic painted portrait; none carries the reference's mosaic texture, and
+  v6 is further from it than v5 (OneIG .78-.83 → .57-.63).
+- **Copying, the one thing that did improve:** v6 stops carrying reference shapes over (the flower inside the sun on
+  `kdba_a`, the seated figure's structure on `h03_a`), which the lower DINO leak on the 12 private rows reflects. It is
+  bought with the medium.
+- **A narrower variant to try, not run.** `decouple` removes (y, x) from every attention involving the reference,
+  including reference → reference, so the reference cannot see its own local structure in any of the 32 blocks. Keeping
+  2D rope for reference self-attention and removing it only from the keys the target queries see would be the "position
+  decoupled keys" proper. It needs two key sets per block, so a custom block forward, not a layout patch. Second open
+  point: v6 was still rising from step 600 to 800.
+- **Cost of the two v6 / taste jobs:** about $3.49 + $0.80 at $2.253/h (estimate from run time, not a bill).
+
+Chart: `chart.py` → `out/tradeoff_v1_to_v6.png`. Sheets: `out/locked12_v6_compare.jpg` (public copy under
+`tensorkelechi/chameleon-v6-pdr/eval/`), `out/handpicked_v6_compose.jpg` (private:
+`tensorkelechi/chameleon-private-eval/v6_pdr/eval/`).
+
