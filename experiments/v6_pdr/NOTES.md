@@ -27,6 +27,15 @@ reference from the target. Target and text positions are unchanged.
 adapters), `eval_v6.py` (upstream `v5.evaluate` per arm; unmerged v6 + taste), `job.sh` / `pod.sh` / `nebius_job.sh`,
 `tests/test_v6_pdr.py`.
 
+`eval_cfg_taste.py` (eval only, `STAGES=cfgtaste`): factorized 3-branch CFG with APG, and unmerged Taste-DPO v2
+step 100, on v5 step 800 and m2 step 100. Per step, in fp32:
+`v = v_uncond + w_text (v_text - v_uncond) + w_style(t) apg(v_full - v_text)`; full = trigger + caption with the ref,
+text = bare caption without a ref (v5's `no_ref` mode), uncond = empty prompt without a ref. v5 never trained the
+uncond branch (its `empty_caption` mode keeps trigger and ref), so it is the base's unconditional with the adapter on.
+APG projects on `v_full` (the conditional of the style step, as in the paper), `eta = 0`, no norm clip. Fixed before
+the run: flat `w_text = w_style = 2`; taper `w_style` 2.2, falling linearly to 1.0 over the last 6 of 20 steps.
+Tests: `tests/test_cfg_apg.py` (with unit weights and `eta = 1` the sampler reproduces `qm.edit_mix`).
+
 Declared rules, fixed before the run: composed v6 step = `experiments.flowdpo.m2_eval.pick_best` against the v5 anchor
 rendered in the same job; composed taste step = 100 unless the caller passes another.
 

@@ -3,6 +3,7 @@
 # happens to this laptop, and leaves no disk.
 #   STAGES="taste v6train single" bash experiments/v6_pdr/nebius_job.sh [--dry-run]    # costs money; COMMIT on github
 #   STAGES=compose V6_STEP=800 TASTE_STEP=100 TIMEOUT=1h MAX=50m bash experiments/v6_pdr/nebius_job.sh
+#   STAGES=cfgtaste TIMEOUT=45m MAX=40m bash experiments/v6_pdr/nebius_job.sh
 # after a preemption run it again: every stage resumes from the hub.
 set -euo pipefail
 export AI_AGENT="${AI_AGENT:-antigravity}"

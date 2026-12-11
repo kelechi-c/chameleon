@@ -37,6 +37,7 @@ failed=""
       v6train) python -m experiments.v6_pdr.train_v6 ;;
       single) python -m experiments.v6_pdr.eval_v6 --stage single ;;
       compose) python -m experiments.v6_pdr.eval_v6 --stage compose --v6-step "${V6_STEP:-0}" --taste-step "${TASTE_STEP:-100}" ;;
+      cfgtaste) python -m experiments.v6_pdr.eval_cfg_taste ;;
       *) echo "unknown stage $stage"; exit 2 ;;
     esac
     upload
