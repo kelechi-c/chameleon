@@ -64,6 +64,9 @@ Paired against v5 over the 12 cases (mean difference, standard error, cases wher
 
 - v6-multi s800 gains CSD over v5 at the same leak. OneIG, CLIP-T and HPSv3 are unchanged within noise.
 - m2 stays far ahead on OneIG and HPSv3.
+- Anchors agree with earlier runs. v5 here: 0.532 / 0.546 / 0.093 / 0.241 (OneIG / CSD / leak / CLIP-T); published
+  0.537 / 0.547 / 0.097 / 0.241; v6-PDR job 0.522 / 0.548 / 0.091 / 0.241. m2 here 0.680 OneIG, 0.572 CSD, 0.107
+  leak; its own A40 run 0.676, 0.583, 0.107.
 
 ## Results: two and three references (12 held-out styles, same prompts and seeds)
 
@@ -92,6 +95,9 @@ across k). OneIG / CSD = against the locked reference alone.
 - **v6-multi degrades less than v5 on HPSv3** when references are added (v5 4.86 to 3.65 / 3.73; v6-multi s800 4.72 to
   4.69 / 4.68). Against v5 at the same k: +1.04 ± 0.77 (k = 2, 8/12) and +0.95 ± 0.61 (k = 3, 7/12). Suggestive, not
   established. By eye, v5 shows more patchy clutter at k = 2/3 on `s74` and `s89`; v6-multi has some of it too.
+- **Count and size change together.** v5 was trained on 512 px references only, so at k = 2 / 3 it gets more of them
+  and also smaller ones (352 / 288 px). Its HPSv3 drop, and v6-multi holding up, mix the two; this is not evidence of
+  multi-reference robustness by itself. A v5 arm at k = 2 / 3 with 512 px references would separate them.
 - By eye (`multiref_sheet.jpg`) k = 2/3 outputs mostly look like the k = 1 output. On `s25` (monochrome ink) both
   adapters colour the fox orange once references are added.
 
