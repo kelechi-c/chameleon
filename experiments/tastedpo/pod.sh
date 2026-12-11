@@ -24,6 +24,9 @@ log="experiments/tastedpo/out/pod_$(date -u +%Y%m%dT%H%M%SZ).log"  # one per att
 trap 'hf upload tensorkelechi/chameleon-taste-dpo "$log" "runs/logs/${log##*/}" --repo-type dataset >/dev/null || true' EXIT
 {
   echo "start $(date -u +%FT%TZ) commit ${COMMIT:-$(git rev-parse --short HEAD)}"
+  if [ "${PROBE:-0}" = 1 ]; then
+    python -m experiments.tastedpo.probe_taste  # eval only: strength and light composition
+  else
   if [ "${EVAL_ONLY:-0}" != 1 ]; then
     python -m experiments.tastedpo.caption
     python -m experiments.tastedpo.train_taste_sft  # a: the winners alone, 400 steps, saves every 100
@@ -31,5 +34,6 @@ trap 'hf upload tensorkelechi/chameleon-taste-dpo "$log" "runs/logs/${log##*/}" 
     python -m experiments.tastedpo.train_taste_dpo --steps 100  # b: 100 steps, saves every 25
   fi
   python -m experiments.tastedpo.eval_taste
+  fi
   echo "done $(date -u +%FT%TZ)"
 } 2>&1 | tee -a "$log"
