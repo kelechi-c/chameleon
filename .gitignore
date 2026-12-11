@@ -36,6 +36,16 @@
 !/experiments/tastedpo/.gitignore
 /experiments/tastedpo/out/
 
+# v6-pdr: code and notes only
+!/experiments/v6_pdr/
+/experiments/v6_pdr/**
+!/experiments/v6_pdr/**/
+!/experiments/v6_pdr/**/*.py
+!/experiments/v6_pdr/**/*.sh
+!/experiments/v6_pdr/**/*.md
+!/experiments/v6_pdr/.gitignore
+/experiments/v6_pdr/out/
+
 # never commit these, even inside the tracked folders
 __pycache__/
 *.pyc
