@@ -24,7 +24,16 @@ log="experiments/tastedpo/out/pod_$(date -u +%Y%m%dT%H%M%SZ).log"  # one per att
 trap 'hf upload tensorkelechi/chameleon-taste-dpo "$log" "runs/logs/${log##*/}" --repo-type dataset >/dev/null || true' EXIT
 {
   echo "start $(date -u +%FT%TZ) commit ${COMMIT:-$(git rev-parse --short HEAD)}"
-  if [ "${PROBE:-0}" = 1 ]; then
+  if [ "${RANK48:-0}" = 1 ]; then
+    # the probe (skipped once its summary is on the hub), then rank 4 and 8. a failed probe must not cost the retrain
+    probed() { python -c 'import sys; from huggingface_hub import file_exists; sys.exit(not file_exists("tensorkelechi/chameleon-taste-dpo", "eval/probe/probe_summary.json", repo_type="dataset"))'; }
+    echo "stage probe $(date -u +%FT%TZ)"
+    probed || python -m experiments.tastedpo.probe_taste || echo "probe failed"
+    echo "stage train $(date -u +%FT%TZ)"
+    python -m experiments.tastedpo.rank_taste --stage train
+    echo "stage eval $(date -u +%FT%TZ)"
+    python -m experiments.tastedpo.rank_taste --stage eval
+  elif [ "${PROBE:-0}" = 1 ]; then
     python -m experiments.tastedpo.probe_taste  # eval only: strength and light composition
   else
   if [ "${EVAL_ONLY:-0}" != 1 ]; then
