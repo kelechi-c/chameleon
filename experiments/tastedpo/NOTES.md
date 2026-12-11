@@ -140,3 +140,52 @@ learned before retraining; SFT 100 at alpha 0.25–0.4 under v5. A fair DPO retr
   and H200 spot, then:
   `PROBE=1 TIMEOUT=30m MAX=25m SECRET=mbsec-e00pbr8yx7dhy5mzan PLATFORM=gpu-h100-sxm bash experiments/tastedpo/nebius_job.sh`
   (H200: `PLATFORM=gpu-h200-sxm`). Then check 0 running jobs, instances and disks.
+
+### 2026-12-11 — strength probe + rank 4 / 8 SFT retrain (owner claude-sonnet-5-5/claude-code/c3575829, T3 sub-agent)
+
+**Run.** One preemptible serverless job on `kelechi2`, `aijob-e00jkrbec82g6hgdft`, commit `e92d430`,
+`gpu-h100-sxm 1gpu-16vcpu-200gb` (spot $2.285/h against $2.50 for the H200), `RANK48=1`. `COMPLETED`, no preemption;
+0 running jobs, 0 instances, 0 disks afterwards. Created 05:30:36, running 05:33:56 → 06:37:52 UTC: probe 14 min
+(with the base download), r4 + r8 training 36 min, eval 13 min. About $2.45 at the spot rate (estimate, not a bill).
+
+**Part 1, probe** (unmerged; `eval/probe/`, private `taste_eval/probe/`).
+- A bf16 merge keeps: SFT 100 at 0.6, 84% of the delta norm (15% of weights changed); DPO 50 at 0.6, 33% (1.8%);
+  DPO 100 at 1.0, 54% (4.4%). So the earlier merged "v5 + taste at 0.6" columns were weakened, DPO most. The DPO
+  benchmark columns were attached unmerged, so "invisible at alpha 1" still holds.
+- DPO 100 at alpha 3-7 does have a direction: more saturation (color 30.6 → 35.6 / 41.4 / 46.6 at 3 / 5 / 7), redder
+  accents, more fine detail and clutter. Contrast and siglip prompt score stay flat. Content holds to 5; at 7 faces
+  harden and objects deform.
+- Under v5: color 84 → 94 (DPO @ 3) and 102 (@ 5); at 5 it puts colour into the monochrome ink ref and oneig falls
+  0.74 → 0.61. SFT 100 at 0.25 / 0.4 is mild, but the k37b horse already loses its head at 0.25.
+
+**Part 2, rank 4 and 8** (`rank_taste.py`; `runs/sft_r4/`, `runs/sft_r8/`, `eval/rank48/`). Same data, seed, draws and
+steps as r16, lr 5e-5 → 5e-6 instead of 1e-4 → 1e-5. **Rank and lr both changed, so no difference below can be put on
+rank alone.**
+
+| | `\|\|BA\|\|_F` at 100 / 200 / 300 / 400 | siglip prompt at 100 / 200 / 300 / 400 | loss 301-400 |
+|---|---|---|---|
+| base | | 0.169 | |
+| r4 | 2.02 / 2.71 / 2.90 / 2.97 | 0.169 / 0.161 / 0.161 / 0.156 | 0.2353 |
+| r8 | 2.29 / 3.09 / 3.31 / 3.40 | 0.166 / 0.156 / 0.154 / 0.155 | 0.2347 |
+| r16 | 4.05 / 5.62 / - / - | 0.153 / 0.116 / 0.124 / 0.111 | 0.2332 |
+
+Nearest training image (siglip image cosine, mean over the 16 renders): base 0.710, r4 200 0.725, r8 200 0.724,
+r16 100 0.738, r16 200 0.771.
+
+**Read (by eye, one seed, no blind rating).**
+- The r16 breakages are gone at every r4 / r8 step: no magazine cover on `portrait_2`, no castle city on `scene_2`, no
+  watercolour fox or pear collage. Every r4 / r8 checkpoint is also a smaller weight change than r16 100, which does
+  not show those either.
+- Not gone: `architecture_1` turns the library staircase into the same ruined hall with light shafts (and a small
+  logo-like mark top left) at r4 200, r8 200 and r16 100 / 200. It is not a copy of its nearest winner (`taste_0200`,
+  a cathedral with light shafts, cosine 0.74-0.81), more a shared pull of the data. `still_life_2` also drifts to the
+  same deformed white bicycle in all of them, and the heron shrinks.
+- r4 and r8 look nearly the same. From 200 on, the NIGHT lettering is garbled. r4 100 keeps content (prompt score equal
+  to base) but changes little; r4 200 is a visible warm painterly shift that still keeps most scenes, and keeps the
+  crayon drawing that r16 100 turns into a collage.
+- Under v5 (r4 / r8 200 at 0.4 / 0.6): no gain by eye. The k37b horse loses its head in all four, the k354 face turns
+  into a mask, h13 gets busier. Means over 8 rows: siglip ref 0.727 → 0.738-0.748, csd 0.697 → 0.669-0.692, oneig
+  0.740 → 0.695-0.727, prompt 0.155 → 0.127-0.135. **Do not stack any of these adapters on v5.**
+
+**Outputs.** `out/eval/` (ignored by git): `dpo_strength_probe.jpg`, `v5_light_compose_probe.jpg`, `probe_summary.json`,
+`sft_r4_grid.jpg`, `sft_r8_grid.jpg`, `rank_compare_grid.jpg`, `v5_rank_compose_grid.jpg`, `rank48_summary.json`.
