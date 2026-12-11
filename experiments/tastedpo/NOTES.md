@@ -189,3 +189,25 @@ r16 100 0.738, r16 200 0.771.
 
 **Outputs.** `out/eval/` (ignored by git): `dpo_strength_probe.jpg`, `v5_light_compose_probe.jpg`, `probe_summary.json`,
 `sft_r4_grid.jpg`, `sft_r8_grid.jpg`, `rank_compare_grid.jpg`, `v5_rank_compose_grid.jpg`, `rank48_summary.json`.
+
+### 2026-12-11 — Taste-DPO v2 (rank 8, higher lr), run with the v6-PDR sprint
+
+`dpo_v2.py`: the same 399 kept (winner, base loser) pairs, loss and draws as the v1 DPO run; rank 8 / alpha 8,
+lr 6e-5 → 8e-6 (v1: 1.5e-5 → 2e-6), warmup 15, 100 steps. Job `aijob-e00mgmn2b5gdk8hqh0` (shared with v6-PDR train),
+preemptible H100. Checkpointing on (78.2 GiB without it), 7.5–8.4 s/step, about 14 min of training.
+
+| column | `||BA||_F` | color | contrast | sharpness | siglip prompt |
+|---|---|---|---|---|---|
+| base | | 30.6 | 52.7 | 948 | 0.1690 |
+| dpo v2 50 | 1.46 | 34.6 | 52.3 | 1000 | 0.1713 |
+| dpo v2 75 | 1.88 | 36.1 | 51.7 | 1080 | 0.1703 |
+| dpo v2 100 | 2.01 | 36.5 | 51.2 | 1111 | 0.1716 |
+| (v1 dpo 100) | 0.64 | 31.6 | 52.8 | 959 | 0.169 |
+
+Training: `gap_w` / `gap_l` at step 50 are -0.0048 / +0.0036 (v1 at 76–100: -0.0013 / +0.0003). From step 60 on, most
+of the margin comes from `gap_l` (the loser getting worse, +0.036 at 100), and `gap_w` is no longer steadily negative.
+
+**Read (by eye, one seed, no blind rating).** Visible at strength 1.0, unlike v1, and content holds on all 16 prompts:
+warmer accents (red trim on the cyclist, coloured NIGHT lettering), a little more surface detail. From step 75 on,
+flat skies get blotchy mottling (clear in 200 px crops of `portrait_1` and `figure_2`); step 50 is nearly clean. The
+effect is small next to SFT. **Composed step: 50**, chosen by eye for the mottling, before any composition number.
