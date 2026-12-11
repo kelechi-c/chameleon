@@ -131,7 +131,8 @@ learned before retraining; SFT 100 at alpha 0.25–0.4 under v5. A fair DPO retr
 
 - `probe_taste.py` (commit `b9fbfbd`): DPO 100 at alpha 1/3/5/7 on the 16 prompts, and v5 + SFT 100 at 0.25/0.4,
   v5 + DPO 100 at 3/5 on 8 rows (`h03_f h05_old_f h01_a h13_a k087_a k354_f k37b_a kdba_a`). Reuses the cached base,
-  DPO 100 @ 1.0 and v5-alone renders. Only the stacking test ran (cpu, 1 passed); nothing ran on a gpu.
+  DPO 100 @ 1.0 and v5-alone renders. `tests/test_probe.py` runs the whole probe on a tiny fake
+  dit (cpu, 2 passed; fake judges and hub); nothing ran on a gpu.
 - **Why it does not merge:** `eval_taste` adds `alpha * BA` into the bf16 weights, where a small enough delta rounds
   away. This could have shrunk the earlier "v5 + taste at 0.6" columns, DPO most of all. Not measured yet. The probe
   stacks the factors unmerged and records `merge_retention` (what a merge would have kept) in `probe_summary.json`.
