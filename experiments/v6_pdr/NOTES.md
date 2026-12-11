@@ -85,9 +85,12 @@ Job `aijob-e00n4vqychgtccc45s`, preemptible H100 ($2.37/h spot; H200 $2.50), com
 
 n = 12, one seed; compare within this job only and treat differences under about 0.03 as noise.
 
-- **Factorized CFG is the win.** v5 + CFG flat against v5: OneIG +0.19 (11 of 12 cases up), CSD +0.06 (9 of 12),
-  CLIP-T +0.023, DINO +0.006. It is level with or above m2 at cfg 1 on every judge; the OneIG edge over m2 is not
-  robust (6 of 12 up), the CSD one is more so (9 of 12). Cost: 2.8x the time per image.
+- **CFG at scale 2 is the win, not the factorization.** In the flat arm `w_text = w_style = 2` and APG removes next to
+  nothing after step 0, so `u + 2(t - u) + 2(f - t) = u + 2(f - u)`: plain CFG at scale 2 against the empty, no-ref
+  unconditional. v5 + flat against v5: OneIG +0.19 (11 of 12 cases up), CSD +0.06 (9 of 12), CLIP-T +0.023, DINO
+  +0.006. It is level with or above m2 at cfg 1 on every judge; the OneIG edge over m2 is not robust (6 of 12 up), the
+  CSD one is more so (9 of 12). Cost: 2.8x the time per image. Only the taper arms split text and style guidance, and
+  they show no benefit yet.
 - **APG did almost nothing here.** The part of the style delta parallel to `v_full` holds 13% of its energy at step 0
   and under 1% from step 5 on, so `eta = 0` removes next to nothing: this is close to plain 3-branch CFG. No `eta = 1`
   arm was run to measure it.
@@ -100,5 +103,6 @@ n = 12, one seed; compare within this job only and treat differences under about
   chameleon; on private h03 the lines are heavier, closer to the ref.
 - **Taste step:** 100 was run, as asked. The v2 notes had picked 50 by eye for sky mottling, before any composition
   number; step 50 under a ref is untested.
-- **Weights were not tuned:** one setting, fixed before the run. Next: `w_style` / `w_text` sweep on v5, with an
-  `eta = 1` control; peak memory per arm is not comparable here (judges load after the first arm).
+- **Weights were not tuned:** one setting, fixed before the run. Next, on v5: a sweep with `w_text != w_style` (for
+  example 1.5 / 3 and 3 / 1.5), plain CFG at the same scale as the control, and an `eta = 1` arm for APG.
+- Peak memory per arm is not comparable here (the judges load after the first arm).
