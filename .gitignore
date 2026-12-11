@@ -46,6 +46,15 @@
 !/experiments/v6_pdr/.gitignore
 /experiments/v6_pdr/out/
 
+# v6-multi: code and notes only
+!/experiments/v6_multi/
+/experiments/v6_multi/**
+!/experiments/v6_multi/**/
+!/experiments/v6_multi/**/*.py
+!/experiments/v6_multi/**/*.sh
+!/experiments/v6_multi/**/*.md
+/experiments/v6_multi/out/
+
 # never commit these, even inside the tracked folders
 __pycache__/
 *.pyc
