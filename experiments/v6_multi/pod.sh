@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # the stages of the run on one gpu:   HF_TOKEN=... STAGES="train render hps report" bash experiments/v6_multi/pod.sh
+# the cfg 1 against cfg 2 eval:       HF_TOKEN=... STAGES="cfg2 hps cfg2push" (report runs afterwards, anywhere)
 # training and renders resume from the hub, so after a preemption run the same command again. a failed hpsv3 stage does
 # not stop the report; the exit code says whether any stage failed.
 set -euo pipefail
@@ -37,6 +38,8 @@ python -c 'import sys, torch; from diffusers import AutoencoderKLQwenImage21; sy
 
 data=experiments/v6_multi/out
 mkdir -p "$data"
+hps_root="$data/v6_multi/eval"
+case " $STAGES " in *" cfg2 "*) hps_root="$data/v6_multi/eval_cfg2" ;; esac
 log="$data/pod_$(date -u +%Y%m%dT%H%M%SZ).log"  # private: it can name private refs
 upload() { hf upload tensorkelechi/chameleon-private-eval "$log" "v6_multi/logs/${log##*/}" --repo-type dataset >/dev/null 2>&1 || true; }
 trap upload EXIT
@@ -56,9 +59,11 @@ failed=""
       render) python -m experiments.v6_multi.eval_v6_multi --stage render ;;
       hps)
         [ -z "$prefetch" ] || while kill -0 "$prefetch" 2>/dev/null; do sleep 5; done
-        .venv-hps/bin/python -m experiments.v6_multi.hpsv3_score --root "$data/v6_multi/eval" ||
+        .venv-hps/bin/python -m experiments.v6_multi.hpsv3_score --root "$hps_root" ||
           { echo "stage hps failed"; failed="$failed hps"; } ;;
       report) python -m experiments.v6_multi.eval_v6_multi --stage report ;;
+      cfg2) python -m experiments.v6_multi.eval_cfg2 --stage render ;;
+      cfg2push) python -m experiments.v6_multi.eval_cfg2 --stage push ;;
       *) echo "unknown stage $stage"; exit 2 ;;
     esac
     upload
