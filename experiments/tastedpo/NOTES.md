@@ -126,3 +126,16 @@ learned before retraining; SFT 100 at alpha 0.25–0.4 under v5. A fair DPO retr
 `style_compose_grid.jpg` (+ `_sft200`), `eval_summary.json`, `sft_history.json`, `dpo_history.json`. Hub:
 `tensorkelechi/chameleon-taste-dpo` (`runs/`, `losers/`, `eval/`), private `tensorkelechi/chameleon-private-eval`
 (`taste_eval/`). Left in `kelechi2`: MysteryBox secret `tastedpo-hf` (holds the HF token) and the default network.
+
+### 2026-12-11 — strength probe staged, not run (blocked on Nebius sign-in)
+
+- `probe_taste.py` (commit `b9fbfbd`): DPO 100 at alpha 1/3/5/7 on the 16 prompts, and v5 + SFT 100 at 0.25/0.4,
+  v5 + DPO 100 at 3/5 on 8 rows (`h03_f h05_old_f h01_a h13_a k087_a k354_f k37b_a kdba_a`). Reuses the cached base,
+  DPO 100 @ 1.0 and v5-alone renders. Only the stacking test ran (cpu, 1 passed); nothing ran on a gpu.
+- **Why it does not merge:** `eval_taste` adds `alpha * BA` into the bf16 weights, where a small enough delta rounds
+  away. This could have shrunk the earlier "v5 + taste at 0.6" columns, DPO most of all. Not measured yet. The probe
+  stacks the factors unmerged and records `merge_retention` (what a merge would have kept) in `probe_summary.json`.
+- **Blocker:** the `kelechi2` federation login expired; no job was created. After signing in, pick the cheaper of H100
+  and H200 spot, then:
+  `PROBE=1 TIMEOUT=30m MAX=25m SECRET=mbsec-e00pbr8yx7dhy5mzan PLATFORM=gpu-h100-sxm bash experiments/tastedpo/nebius_job.sh`
+  (H200: `PLATFORM=gpu-h200-sxm`). Then check 0 running jobs, instances and disks.
